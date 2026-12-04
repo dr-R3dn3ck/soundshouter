@@ -18,7 +18,7 @@ defineEmits(["emitShoutEvent"])
     <tr
         class="overflow-x-auto bg-white border-b dark:bg-gray-800 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600">
         <th scope="row"
-            class="w-full sm:w-96 px-6 py-4 font-medium text-gray-900 whitespace-normal break-words dark:text-white">
+            class="w-full sm:w-96 px-6 py-4 font-medium text-gray-900 whitespace-normal wrap-break-word dark:text-white">
             {{ name }}
         </th>
 

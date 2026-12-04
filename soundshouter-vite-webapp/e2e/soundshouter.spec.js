@@ -101,6 +101,16 @@ test('audio player plays the sound and increments the play count', async ({ page
   }, { timeout: 5000 }).toBe(1)
 })
 
+test('mobile: menu button (flowbite collapse) reveals the search', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const mobileSearch = page.locator('#navbar-search input')
+  await expect(mobileSearch).toBeHidden()
+  await page.getByRole('button', { name: 'Open main menu' }).click()
+  await expect(mobileSearch).toBeVisible()
+  await mobileSearch.fill('coin')
+  await expect(rowNames(page)).toHaveText(['coin'])
+})
+
 test('embedded API docs are reachable', async ({ page }) => {
   await page.goto('/swagger-ui/')
   await expect(page.getByText('/api/v1/sounds').first()).toBeVisible()

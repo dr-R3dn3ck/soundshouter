@@ -18,6 +18,10 @@ for (const s of shots) {
     await expect(page.locator('tbody tr')).toHaveCount(ALL_NAMES.length)
     await page.screenshot({ path: `${dir}/${s.name}.png`, animations: 'disabled' })
     await page.screenshot({ path: `${dir}/${s.name}-full.png`, fullPage: true, animations: 'disabled' })
+    if (s.name === 'mobile') {
+      await page.getByRole('button', { name: 'Open main menu' }).click()
+      await page.screenshot({ path: `${dir}/${s.name}-menu.png`, animations: 'disabled' })
+    }
     if (s.name === 'desktop') {
       await page.locator('aside#logo-sidebar li').filter({ hasText: 'Movies' }).click()
       await page.locator('input:visible').first().fill('a')

@@ -39,7 +39,7 @@
     </SideBar>
 
     <footer
-      class="p-4 bg-gray-800 shadow dark:bg-gray-800 sticky bottom-0 z-20"
+      class="p-4 bg-gray-800 shadow-sm dark:bg-gray-800 sticky bottom-0 z-20"
       :class="{ 'ml-64': sideBarState }"
     >
       <Footer :subCatProps="subcategoriesFiltered" />
@@ -148,7 +148,7 @@ provide('parentFn', activateOnEvent)
     </SideBar>
 
     <footer
-      class="p-4 bg-gray-800 shadow dark:bg-gray-800 sticky bottom-0 z-20"
+      class="p-4 bg-gray-800 shadow-sm dark:bg-gray-800 sticky bottom-0 z-20"
       :class="{ 'ml-64': sideBarState }"
     >
       <div v-if="loadingSubcategories" class="text-center">

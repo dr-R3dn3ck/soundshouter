@@ -19,7 +19,7 @@ defineEmits(["emitShoutEvent"])
         <table class="w-full text-sm text-left rtl:text-right text-gray-500 dark:text-gray-400">
             <!-- Sticky Header -->
             <thead class="w-full text-xs text-gray-700 uppercase bg-gray-50 dark:bg-gray-700 dark:text-gray-400 
-                sticky top-[9rem] z-20 max-lg:top-[9rem]">
+                sticky top-36 z-20 max-lg:top-36">
                 <tr>
                     <th scope="col" class="w-96 px-6 py-3">
                         Sound name

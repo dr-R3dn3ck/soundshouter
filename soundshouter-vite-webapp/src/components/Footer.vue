@@ -19,7 +19,7 @@ function redirectEmit(id, event){
 
 <template>
 
-    <div class="w-full mx-auto max-w-screen-xl p-8 md:flex md:items-center md:justify-between">
+    <div class="w-full mx-auto max-w-(--breakpoint-xl) p-8 md:flex md:items-center md:justify-between">
         <span class="text-sm text-gray-500 sm:text-center dark:text-gray-400"><a
                 class="hover:underline">Soundshouter WebUI</a>. Crafted for LANs <br> by Max
         </span>
