@@ -288,12 +288,16 @@ pub async fn post_game(db: Db, config: &State<Config>, limiter: &State<Limiter>,
         .ok_or(BoardError::NotFound)
 }
 
-/// Points must fit the playing time.
+/// Extra points a short run may have on top of the rate (a PROST or a speaker block
+/// right at the start), so short honest runs are not rejected.
+pub const BURST_POINTS: u64 = 300;
+
+/// Points must fit the playing time: at most `max_per_second` per second plus a burst.
 pub fn check_plausible(points: u32, seconds: u32, max_per_second: u32) -> Result<(), BoardError> {
     if seconds == 0 || seconds > MAX_SECONDS {
         return Err(BoardError::Implausible(format!("Spielzeit muss zwischen 1 und {} s liegen", MAX_SECONDS)));
     }
-    if points as u64 > seconds as u64 * max_per_second as u64 {
+    if points as u64 > seconds as u64 * max_per_second as u64 + BURST_POINTS {
         return Err(BoardError::Implausible(format!("{} Punkte in {} s sind nicht plausibel", points, seconds)));
     }
     Ok(())
@@ -375,8 +379,9 @@ mod tests {
 
     #[test]
     fn game_points_must_be_plausible() {
-        assert!(check_plausible(400, 10, 40).is_ok());
-        assert!(matches!(check_plausible(401, 10, 40), Err(BoardError::Implausible(_))));
+        assert!(check_plausible(400 + 300, 10, 40).is_ok());
+        assert!(matches!(check_plausible(401 + 300, 10, 40), Err(BoardError::Implausible(_))));
+        assert!(check_plausible(250, 2, 40).is_ok(), "short run with a burst");
         assert!(matches!(check_plausible(0, 0, 40), Err(BoardError::Implausible(_))));
         assert!(matches!(check_plausible(1, 7 * 3600, 40), Err(BoardError::Implausible(_))));
     }

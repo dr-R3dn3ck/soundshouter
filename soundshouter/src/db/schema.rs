@@ -16,6 +16,8 @@ diesel::table! {
         play_count -> Integer,
         category_id -> Nullable<Integer>,
         subcategory_id -> Nullable<Integer>,
+        hidden -> Bool,
+        original -> Nullable<Text>,
     }
 }
 

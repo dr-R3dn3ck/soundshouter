@@ -91,6 +91,7 @@ impl AudioPlayer {
 
         let snd_lst: Vec<PSound> = if let Ok(snd) = sound::dsl::sound
             .filter(sound::dsl::id.eq(sound_id as i32))
+            .filter(sound::dsl::hidden.eq(false)) // withdrawn by an admin
             .select(PSound::as_select())
             .load(con) {
             snd

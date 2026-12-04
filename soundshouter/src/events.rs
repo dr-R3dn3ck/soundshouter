@@ -37,16 +37,27 @@ pub struct PlayEvent {
     pub at: u64,
 }
 
-/// Broadcast channel of play events (managed by Rocket).
-pub struct Events(broadcast::Sender<PlayEvent>);
+/// A sound was withdrawn, restored, changed or deleted by an admin: browsers reload
+/// their sound list (event `sounds`).
+#[derive(Serialize, ToSchema, Debug, Clone, PartialEq)]
+pub struct SoundChange {
+    pub sound_id: i32,
+    /// hidden, shown, changed or deleted
+    pub change: &'static str,
+}
+
+/// Broadcast channels of play events and sound changes (managed by Rocket).
+pub struct Events(broadcast::Sender<PlayEvent>, broadcast::Sender<SoundChange>);
 
 impl Default for Events {
-    fn default() -> Self { Events(broadcast::channel(64).0) }
+    fn default() -> Self { Events(broadcast::channel(64).0, broadcast::channel(16).0) }
 }
 
 impl Events {
     pub fn subscribe(&self) -> broadcast::Receiver<PlayEvent> { self.0.subscribe() }
     pub fn send(&self, e: PlayEvent) { let _ = self.0.send(e); }
+    pub fn subscribe_changes(&self) -> broadcast::Receiver<SoundChange> { self.1.subscribe() }
+    pub fn changed(&self, sound_id: i32, change: &'static str) { let _ = self.1.send(SoundChange { sound_id, change }); }
 }
 
 /// No control characters, at most 50 characters.
@@ -79,23 +90,29 @@ pub async fn announce(db: &Db, events: &Events, limiter: &Limiter, ip: Option<Ip
 #[utoipa::path(
     get,
     path = "/api/v1/events",
-    responses((status = OK, description = "Server-Sent Events: `play` with a PlayEvent as JSON for every accepted play request",
+    responses((status = OK, description = "Server-Sent Events: `play` with a PlayEvent as JSON for every accepted play request, `sounds` with a SoundChange when an admin changes a sound",
                content_type = "text/event-stream", body = PlayEvent))
 )]
 #[get("/events")]
 pub fn events(events: &State<Events>, mut shutdown: Shutdown) -> EventStream![] {
     let mut rx = events.subscribe();
+    let mut changes = events.subscribe_changes();
     EventStream! {
         loop {
             let ev = select! {
                 msg = rx.recv() => match msg {
-                    Ok(ev) => ev,
+                    Ok(ev) => Event::json(&ev).event("play"),
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                msg = changes.recv() => match msg {
+                    Ok(ch) => Event::json(&ch).event("sounds"),
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 _ = &mut shutdown => break,
             };
-            yield Event::json(&ev).event("play");
+            yield ev;
         }
     }.heartbeat(Duration::from_secs(15))
 }

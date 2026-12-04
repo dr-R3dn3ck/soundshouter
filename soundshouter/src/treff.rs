@@ -339,6 +339,9 @@ pub async fn treff_play(id: u32, room: Option<&str>, relay: &State<Relay>, confi
     if !settings.sounds {
         return Err(SoundError::Disabled);
     }
+    if crate::sounds_admin::is_hidden(&db, id).await {
+        return Err(SoundError::Disabled);
+    }
     let room = room_name(room);
     let cooldown = Duration::from_secs(settings.sound_cooldown_secs);
     relay.reserve_sound(&room, Instant::now(), cooldown)

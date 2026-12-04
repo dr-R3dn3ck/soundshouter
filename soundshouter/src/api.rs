@@ -125,6 +125,7 @@ async fn subcategories(db: Db, limit: Option<u32>, skip: Option<u32>) -> Result<
     ),
     responses(
         (status = OK, description = "Put a sound into the play queue"),
+        (status = 404, description = "Sound was withdrawn by an admin"),
         (status = 503, description = "Couldn't put the sound in queue")
     )
 )]
@@ -132,6 +133,9 @@ async fn subcategories(db: Db, limit: Option<u32>, skip: Option<u32>) -> Result<
 async fn play(id: u32, queue: &rocket::State<QueuePublisher>, db: Db, nick: crate::leaderboard::Nick,
               ip: Option<std::net::IpAddr>, limiter: &rocket::State<crate::leaderboard::Limiter>,
               events: &rocket::State<crate::events::Events>) -> Result<Json<u32>, AppError> {
+    if crate::sounds_admin::is_hidden(&db, id).await {
+        return Err(AppError::NotFound(format!("sound {} was withdrawn", id)));
+    }
     queue.publish(id).await
         .map_err(|e| AppError::QueueError(format!("could not queue sound {}: {}", id, e)))?;
     crate::events::announce(&db, events, limiter, ip, id, &nick, "shout").await;
@@ -240,11 +244,21 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
           crate::uploads::create_upload, crate::uploads::admin_check, crate::uploads::list_uploads,
           crate::uploads::upload_audio, crate::uploads::approve_upload, crate::uploads::reject_upload,
           crate::uploads::upload_status,
+          crate::sounds_admin::list_sounds, crate::sounds_admin::sound_audio, crate::sounds_admin::hide_sound,
+          crate::sounds_admin::show_sound, crate::sounds_admin::delete_sound, crate::sounds_admin::change_sound,
+          crate::sounds_admin::trim_sound, crate::sounds_admin::restore_original,
+          crate::categories_admin::list_categories, crate::categories_admin::rename_category,
+          crate::categories_admin::delete_category, crate::categories_admin::merge_category,
+          crate::categories_admin::change_subcategory, crate::categories_admin::delete_subcategory,
           crate::treff::treff_play, crate::leaderboard::leaderboard, crate::leaderboard::post_game,
           crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events),
     components(schemas(Category, SubCategory, Sound, crate::db::models::Upload,
                        crate::uploads::UploadFormDoc, crate::uploads::ApproveRequest,
                        crate::uploads::UploadCreated, crate::uploads::StatusRequest, crate::uploads::UploadStatus,
+                       crate::sounds_admin::AdminSound, crate::sounds_admin::AdminSoundRow, crate::sounds_admin::SoundPage,
+                       crate::sounds_admin::SoundChanges, crate::sounds_admin::AudioFormDoc, crate::events::SoundChange,
+                       crate::categories_admin::CategoryOverview, crate::categories_admin::SubOverview,
+                       crate::categories_admin::Rename, crate::categories_admin::SubChange, crate::categories_admin::Merge,
                        crate::leaderboard::Entry, crate::leaderboard::Board, crate::leaderboard::GameResult,
                        crate::events::PlayEvent)),
     modifiers(&AdminSecurity)
@@ -284,6 +298,12 @@ pub fn build_rocket(figment: rocket::figment::Figment, conf: Config) -> rocket::
             crate::uploads::create_upload, crate::uploads::admin_check, crate::uploads::list_uploads,
             crate::uploads::upload_audio, crate::uploads::approve_upload, crate::uploads::reject_upload,
             crate::uploads::upload_status,
+            crate::sounds_admin::list_sounds, crate::sounds_admin::sound_audio, crate::sounds_admin::hide_sound,
+            crate::sounds_admin::show_sound, crate::sounds_admin::delete_sound, crate::sounds_admin::change_sound,
+            crate::sounds_admin::trim_sound, crate::sounds_admin::restore_original,
+            crate::categories_admin::list_categories, crate::categories_admin::rename_category,
+            crate::categories_admin::delete_category, crate::categories_admin::merge_category,
+            crate::categories_admin::change_subcategory, crate::categories_admin::delete_subcategory,
             crate::treff::treff_ws, crate::treff::treff_play,
             crate::leaderboard::leaderboard, crate::leaderboard::post_game,
             crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events])
@@ -531,7 +551,11 @@ mod tests {
         let doc = get_json(&c, "/api-docs/openapi.json");
         let mut paths: Vec<&str> = doc["paths"].as_object().unwrap().keys().map(|k| k.as_str()).collect();
         paths.sort();
-        assert_eq!(paths, ["/api/v1/admin/check", "/api/v1/admin/leaderboard", "/api/v1/admin/leaderboard/{nick}",
+        assert_eq!(paths, ["/api/v1/admin/categories", "/api/v1/admin/categories/{id}", "/api/v1/admin/categories/{id}/merge",
+                           "/api/v1/admin/check", "/api/v1/admin/leaderboard", "/api/v1/admin/leaderboard/{nick}",
+                           "/api/v1/admin/sounds", "/api/v1/admin/sounds/{id}", "/api/v1/admin/sounds/{id}/audio",
+                           "/api/v1/admin/sounds/{id}/hide", "/api/v1/admin/sounds/{id}/restore", "/api/v1/admin/sounds/{id}/show",
+                           "/api/v1/admin/subcategories/{id}",
                            "/api/v1/admin/uploads", "/api/v1/admin/uploads/{id}",
                            "/api/v1/admin/uploads/{id}/approve", "/api/v1/admin/uploads/{id}/audio",
                            "/api/v1/categories", "/api/v1/events", "/api/v1/leaderboard", "/api/v1/leaderboard/{game}",
@@ -716,7 +740,7 @@ mod tests {
         assert_eq!(post("keller", r#"{"points":10,"seconds":20}"#, Some("Anna")).0, Status::TooManyRequests);
         std::thread::sleep(Duration::from_millis(3100));
         // checks before the rate limit
-        assert_eq!(post("jumprun", r#"{"points":801,"seconds":20}"#, Some("Anna")).0, Status::UnprocessableEntity);
+        assert_eq!(post("jumprun", r#"{"points":1101,"seconds":20}"#, Some("Anna")).0, Status::UnprocessableEntity);
         assert_eq!(post("jumprun", r#"{"points":1,"seconds":0}"#, Some("Anna")).0, Status::UnprocessableEntity);
         assert_eq!(post("jumprun", r#"{"points":1,"seconds":5}"#, None).0, Status::BadRequest);
         assert_eq!(post("jumprun", r#"{"points":1,"seconds":5,"nick":"<b>"}"#, None).0, Status::BadRequest);

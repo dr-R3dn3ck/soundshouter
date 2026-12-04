@@ -277,7 +277,8 @@ secret = ""
 # sound_cooldown_secs = 10
 
 # Leaderboard: highscore = jumprun_best + keller_best + shout_weight * shouts.
-# Game points are only accepted up to max_points_per_second of playing time.
+# Game points are only accepted up to max_points_per_second of playing time
+# (plus 300 points, so short runs with a lucky start still count).
 # [leaderboard]
 # shout_weight = 10
 # max_points_per_second = 40

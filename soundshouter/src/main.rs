@@ -13,6 +13,8 @@ mod uploads;
 mod treff;
 mod leaderboard;
 mod events;
+mod sounds_admin;
+mod categories_admin;
 #[cfg(test)]
 mod test_util;
 

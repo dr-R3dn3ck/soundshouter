@@ -60,7 +60,8 @@ pub async fn load_sounds(db: Db, limit: i64, skip: i64) -> Result<Vec<Sound>, di
     use crate::db::schema::sound::dsl::*;
 
     db.run(move |c| {
-        sound.order(id)
+        sound.filter(hidden.eq(false))
+            .order(id)
             .limit(limit)
             .offset(skip)
             .select(Sound::as_select())

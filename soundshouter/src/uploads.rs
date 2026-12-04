@@ -42,6 +42,7 @@ pub enum UploadError {
     Invalid(String),
     TooLarge(String),
     TooMany,
+    Conflict(String),
     NotFound,
     Internal(String),
 }
@@ -52,6 +53,7 @@ impl<'r> rocket::response::Responder<'r, 'static> for UploadError {
             UploadError::Invalid(m) => (Status::UnprocessableEntity, m),
             UploadError::TooLarge(m) => (Status::PayloadTooLarge, m),
             UploadError::NotFound => (Status::NotFound, "upload not found".to_string()),
+            UploadError::Conflict(m) => (Status::Conflict, m),
             UploadError::TooMany => (Status::TooManyRequests, "zu viele Anfragen, bitte kurz warten".to_string()),
             UploadError::Internal(m) => {
                 error!("upload: {}", m);
@@ -433,7 +435,7 @@ pub struct StatusRequest {
 
 #[derive(Serialize, ToSchema, Debug, PartialEq)]
 pub struct UploadStatus {
-    /// pending, approved, rejected or unknown
+    /// pending, approved, withdrawn, rejected or unknown
     pub status: String,
     /// the sound, once approved
     pub sound_id: Option<i32>,
@@ -461,14 +463,21 @@ pub async fn upload_status(db: Db, limiter: &State<crate::leaderboard::Limiter>,
         return Err(UploadError::TooMany);
     }
     let valid: Vec<String> = req.tokens.iter().filter(|t| is_token(t)).cloned().collect();
-    let found: Vec<Upload> = db.run(move |c| {
+    let (found, hidden_ids): (Vec<Upload>, Vec<i32>) = db.run(move |c| {
         use crate::db::schema::upload::dsl::*;
-        upload.filter(token.eq_any(valid)).select(Upload::as_select()).load(c)
+        let found: Vec<Upload> = upload.filter(token.eq_any(valid)).select(Upload::as_select()).load(c)?;
+        let ids: Vec<i32> = found.iter().filter_map(|u| u.sound_id).collect();
+        use crate::db::schema::sound::dsl as sd;
+        let hidden_ids: Vec<i32> = sd::sound.filter(sd::id.eq_any(ids)).filter(sd::hidden.eq(true)).select(sd::id).load(c)?;
+        Ok::<_, diesel::result::Error>((found, hidden_ids))
     }).await.map_err(|e| UploadError::Internal(e.to_string()))?;
     let mut out = std::collections::HashMap::new();
     for t in &req.tokens {
         let st = match found.iter().find(|u| u.token.as_deref() == Some(t.as_str())) {
-            Some(u) => UploadStatus { status: u.status.clone(), sound_id: u.sound_id, name: Some(u.name.clone()),
+            Some(u) => UploadStatus {
+                // approved, but withdrawn by an admin later
+                status: if u.sound_id.is_some_and(|s| hidden_ids.contains(&s)) { "withdrawn".into() } else { u.status.clone() },
+                sound_id: u.sound_id, name: Some(u.name.clone()),
                                       category: Some(u.category.clone()), subcategory: u.subcategory.clone() },
             None => UploadStatus { status: "unknown".into(), sound_id: None, name: None, category: None, subcategory: None },
         };
@@ -735,6 +744,12 @@ mod tests {
         assert_eq!(s[&ta]["name"], "Eins korrigiert");
         assert_eq!(s[&ta]["category"], "Movies");
         assert_eq!(s[&tb]["status"], "rejected");
+        // withdrawn by the admin later: the uploader sees it
+        let sid = sound["id"].as_i64().unwrap();
+        assert_eq!(e.client.post(format!("/api/v1/admin/sounds/{sid}/hide")).header(admin(TEST_ADMIN_SECRET)).dispatch().status(), Status::Ok);
+        let (_, s) = status(vec![&ta]);
+        assert_eq!(s[&ta]["status"], "withdrawn");
+        assert_eq!(e.client.post(format!("/api/v1/admin/sounds/{sid}/show")).header(admin(TEST_ADMIN_SECRET)).dispatch().status(), Status::Ok);
         // the rejected file is gone, the row stays, nothing is left for the admin
         assert!(files_in(&e.upload_dir).is_empty(), "{:?}", files_in(&e.upload_dir));
         let list: Value = e.client.get("/api/v1/admin/uploads").header(admin(TEST_ADMIN_SECRET)).dispatch().into_json().unwrap();

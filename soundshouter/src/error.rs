@@ -7,7 +7,7 @@ pub enum AppError {
     DBError(String),
     /// The play queue (MQTT broker) is not reachable.
     QueueError(String),
-    // NotFoundError(String),
+    NotFound(String),
 }
 
 impl<'r, 'o: 'r> Responder<'r, 'o> for AppError {
@@ -20,6 +20,10 @@ impl<'r, 'o: 'r> Responder<'r, 'o> for AppError {
             AppError::QueueError(msg) => {
                 error!("queue error: {}", msg);
                 Status::ServiceUnavailable.respond_to(req)
+            },
+            AppError::NotFound(msg) => {
+                log::info!("{}", msg);
+                Status::NotFound.respond_to(req)
             },
             // AppError::DBError(_) | AppError::QueueError(_) => Status::InternalServerError.respond_to(req),
             // AppError::NotFoundError(_) => Status::NotFound.respond_to(req),
