@@ -232,3 +232,237 @@ pub async fn run_api() -> Result<(), rocket::Error> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    //! Integration tests for the HTTP API. The Rocket instance is assembled like in
+    //! `run_api`, but with a temporary database and without reading the user config.
+    use super::*;
+    use crate::test_util::{start_broker, test_config, TestDb};
+    use rocket::http::Status;
+    use rocket::local::blocking::Client;
+    use rocket::{Build, Rocket};
+    use serde_json::Value;
+
+    fn rocket_for(db_uri: &str, conf: Config) -> Rocket<Build> {
+        #[derive(OpenApi)]
+        #[openapi(paths(sounds, categories, subcategories, play),
+                  components(schemas(Category, SubCategory, Sound)))]
+        struct ApiDoc;
+
+        let figment = rocket::Config::figment()
+            .merge(("databases.soundshouter.url", db_uri))
+            .merge(("databases.soundshouter.timeout", 5))
+            .merge(("log_level", "off"));
+        rocket::custom(figment)
+            .attach(Db::fairing())
+            .manage(conf)
+            .mount("/api/v1", routes![index, sounds, categories, subcategories, play, shutdown])
+            .mount("/", routes![web_app])
+            .mount("/", SwaggerUi::new("/swagger-ui/<_..>").url("/api-docs/openapi.json", ApiDoc::openapi()))
+    }
+
+    fn client(db: &TestDb) -> Client {
+        let conf = test_config(&db.uri, db.dir.path().join("sounds"), 1, "test/queue");
+        Client::tracked(rocket_for(&db.uri, conf)).expect("valid rocket")
+    }
+
+    fn get_json(c: &Client, uri: &str) -> Value {
+        let r = c.get(uri.to_string()).dispatch();
+        assert_eq!(r.status(), Status::Ok, "GET {}", uri);
+        r.into_json().unwrap()
+    }
+
+    fn ids(v: &Value) -> Vec<i64> {
+        v.as_array().unwrap().iter().map(|s| s["id"].as_i64().unwrap()).collect()
+    }
+
+    #[test]
+    fn get_limit_clamps_and_defaults() {
+        assert_eq!(get_limit(None, 10, 1, 1000), 10);
+        assert_eq!(get_limit(Some(0), 10, 1, 1000), 1);
+        assert_eq!(get_limit(Some(1), 10, 1, 1000), 1);
+        assert_eq!(get_limit(Some(55), 10, 1, 1000), 55);
+        assert_eq!(get_limit(Some(1000), 10, 1, 1000), 1000);
+        assert_eq!(get_limit(Some(1001), 10, 1, 1000), 1000);
+        assert_eq!(get_limit(Some(u32::MAX), 10, 1, 1000), 1000);
+    }
+
+    #[test]
+    fn health_endpoint() {
+        let db = TestDb::new();
+        assert_eq!(get_json(&client(&db), "/api/v1/"), serde_json::json!({"status": "ok"}));
+    }
+
+    #[test]
+    fn empty_database_returns_empty_lists() {
+        let db = TestDb::new();
+        let c = client(&db);
+        for uri in ["/api/v1/sounds", "/api/v1/categories", "/api/v1/subcategories"] {
+            assert_eq!(get_json(&c, uri), serde_json::json!([]), "{}", uri);
+        }
+    }
+
+    #[test]
+    fn sounds_default_limit_is_10() {
+        let db = TestDb::new();
+        db.seed(15);
+        assert_eq!(ids(&get_json(&client(&db), "/api/v1/sounds")), (1..=10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn sounds_limit_and_skip() {
+        let db = TestDb::new();
+        db.seed(15);
+        let c = client(&db);
+        assert_eq!(ids(&get_json(&c, "/api/v1/sounds?limit=3&skip=2")), vec![3, 4, 5]);
+        assert_eq!(ids(&get_json(&c, "/api/v1/sounds?skip=14")), vec![15]);
+        assert_eq!(ids(&get_json(&c, "/api/v1/sounds?skip=100")), Vec::<i64>::new());
+        assert_eq!(get_json(&c, "/api/v1/sounds?limit=1000").as_array().unwrap().len(), 15);
+    }
+
+    #[test]
+    fn sounds_limit_out_of_range_is_clamped() {
+        let db = TestDb::new();
+        db.seed(15);
+        let c = client(&db);
+        assert_eq!(ids(&get_json(&c, "/api/v1/sounds?limit=0")), vec![1]);
+        assert_eq!(get_json(&c, "/api/v1/sounds?limit=5000").as_array().unwrap().len(), 15);
+        // negative / non-numeric values fall back to the default (documented in get_limit)
+        assert_eq!(get_json(&c, "/api/v1/sounds?limit=-1").as_array().unwrap().len(), 10);
+        assert_eq!(get_json(&c, "/api/v1/sounds?limit=abc").as_array().unwrap().len(), 10);
+    }
+
+    #[test]
+    fn sound_json_shape_hides_file_path() {
+        let db = TestDb::new();
+        let s = db.seed(3);
+        let v = get_json(&client(&db), "/api/v1/sounds?limit=3");
+        let third = &v[2];
+        assert_eq!(third["name"], "sound_03");
+        assert_eq!(third["duration"], 3.0);
+        assert_eq!(third["play_count"], 0);
+        assert_eq!(third["category_id"], s.movies);
+        assert_eq!(third["subcategory_id"], s.starwars);
+        assert!(v[0]["subcategory_id"].is_null());
+        assert!(third.get("path").is_none(), "file system path must not be exposed");
+    }
+
+    #[test]
+    fn categories_and_subcategories() {
+        let db = TestDb::new();
+        let s = db.seed(0);
+        let c = client(&db);
+        assert_eq!(get_json(&c, "/api/v1/categories"), serde_json::json!([
+            {"id": s.movies, "name": "Movies"}, {"id": s.games, "name": "Games"}]));
+        assert_eq!(get_json(&c, "/api/v1/subcategories"), serde_json::json!([
+            {"id": s.starwars, "name": "StarWars", "category_id": s.movies},
+            {"id": s.doom, "name": "Doom", "category_id": s.games}]));
+        assert_eq!(get_json(&c, "/api/v1/categories?skip=1&limit=1").as_array().unwrap().len(), 1);
+    }
+
+    /// The web app calls `/api/v1/categories` and `/api/v1/subcategories` without
+    /// `limit`, so only the first 10 entries ever reach the UI.
+    #[test]
+    fn categories_default_limit_is_10() {
+        let db = TestDb::new();
+        let conn = &mut db.conn();
+        for i in 0..12 {
+            crate::db::get_or_create_category(conn, &format!("cat{}", i)).unwrap();
+        }
+        let c = client(&db);
+        assert_eq!(get_json(&c, "/api/v1/categories").as_array().unwrap().len(), 10);
+        assert_eq!(get_json(&c, "/api/v1/categories?limit=1000").as_array().unwrap().len(), 12);
+    }
+
+    #[test]
+    fn database_error_returns_500() {
+        let db = TestDb::unmigrated(); // no tables
+        let c = client(&db);
+        for uri in ["/api/v1/sounds", "/api/v1/categories", "/api/v1/subcategories"] {
+            assert_eq!(c.get(uri).dispatch().status(), Status::InternalServerError, "{}", uri);
+        }
+    }
+
+    #[test]
+    fn web_app_serves_embedded_index() {
+        // needs a built web app in ../soundshouter-vite-webapp/dist (npm run build)
+        let db = TestDb::new();
+        let c = client(&db);
+        let r = c.get("/").dispatch();
+        assert_eq!(r.status(), Status::Ok);
+        assert_eq!(r.content_type(), Some(ContentType::HTML));
+        assert!(r.into_string().unwrap().contains("id=\"app\""));
+
+        let r = c.get("/index.html").dispatch();
+        assert_eq!(r.status(), Status::Ok);
+        assert_eq!(c.get("/does-not-exist.js").dispatch().status(), Status::NotFound);
+        assert_eq!(c.get("/api/v1/unknown").dispatch().status(), Status::NotFound);
+    }
+
+    #[test]
+    fn openapi_document_lists_all_endpoints() {
+        let db = TestDb::new();
+        let c = client(&db);
+        let doc = get_json(&c, "/api-docs/openapi.json");
+        let mut paths: Vec<&str> = doc["paths"].as_object().unwrap().keys().map(|k| k.as_str()).collect();
+        paths.sort();
+        assert_eq!(paths, ["/api/v1/categories", "/api/v1/play/{id}", "/api/v1/sounds", "/api/v1/subcategories"]);
+        for schema in ["Sound", "Category", "SubCategory"] {
+            assert!(doc["components"]["schemas"][schema].is_object(), "{}", schema);
+        }
+        assert_eq!(c.get("/swagger-ui/").dispatch().status(), Status::Ok);
+    }
+
+    /// POST /api/v1/play/{id} publishes the id on the configured MQTT topic. Uses the
+    /// embedded rumqttd broker on a free port and a subscriber that plays the role
+    /// of the audio player.
+    #[test]
+    fn play_publishes_sound_id_via_mqtt() {
+        use rumqttc::{Client as MqttClient, Event, Incoming, MqttOptions, QoS};
+        use std::sync::mpsc;
+
+        let db = TestDb::new();
+        let port = start_broker(db.dir.path());
+        let topic = "test/queue";
+
+        let mut opts = MqttOptions::new("test-player", "127.0.0.1", port);
+        opts.set_keep_alive(Duration::from_secs(5));
+        let (sub, mut conn) = MqttClient::new(opts, 10);
+        sub.subscribe(topic, QoS::AtMostOnce).unwrap();
+
+        let (subscribed_tx, subscribed_rx) = mpsc::channel();
+        let (msg_tx, msg_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for ev in conn.iter() {
+                match ev {
+                    Ok(Event::Incoming(Incoming::SubAck(_))) => { let _ = subscribed_tx.send(()); }
+                    Ok(Event::Incoming(Incoming::Publish(p))) => {
+                        let _ = msg_tx.send((p.topic.clone(), String::from_utf8(p.payload.to_vec()).unwrap()));
+                    }
+                    Err(_) => break,
+                    _ => {}
+                }
+            }
+        });
+        subscribed_rx.recv_timeout(Duration::from_secs(5)).expect("subscribed");
+
+        let conf = test_config(&db.uri, db.dir.path().join("sounds"), port, topic);
+        let c = Client::tracked(rocket_for(&db.uri, conf)).unwrap();
+        let r = c.post("/api/v1/play/42").dispatch();
+        assert_eq!(r.status(), Status::Ok);
+        assert_eq!(r.into_json::<u32>(), Some(42));
+
+        let (t, payload) = msg_rx.recv_timeout(Duration::from_secs(5)).expect("message on queue");
+        assert_eq!(t, topic);
+        assert_eq!(payload, "42");
+    }
+
+    #[test]
+    fn play_rejects_invalid_id() {
+        let db = TestDb::new();
+        let c = client(&db);
+        assert_eq!(c.post("/api/v1/play/abc").dispatch().status(), Status::UnprocessableEntity);
+        assert_eq!(c.get("/api/v1/play/1").dispatch().status(), Status::NotFound);
+    }
+}

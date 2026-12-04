@@ -21,3 +21,20 @@ impl<'r, 'o: 'r> Responder<'r, 'o> for AppError {
         }
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rocket::local::blocking::Client;
+    use rocket::{get, routes};
+
+    #[get("/fail")]
+    fn fail() -> Result<&'static str, AppError> {
+        Err(AppError::DBError("boom".to_string()))
+    }
+
+    #[test]
+    fn db_error_maps_to_500() {
+        let c = Client::tracked(rocket::build().mount("/", routes![fail])).unwrap();
+        assert_eq!(c.get("/fail").dispatch().status(), Status::InternalServerError);
+    }
+}

@@ -154,3 +154,100 @@ pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!();
 pub fn run_migration(conn: &mut SqliteConnection) {
     conn.run_pending_migrations(MIGRATIONS).unwrap();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::TestDb;
+    use diesel::sql_query;
+
+    #[test]
+    fn migration_creates_tables_and_is_idempotent() {
+        let db = TestDb::new();
+        let c = &mut db.conn();
+        run_migration(c); // second run must be a no-op
+        for table in ["category", "subcategory", "sound"] {
+            sql_query(format!("SELECT * FROM {} LIMIT 1", table)).execute(c)
+                .unwrap_or_else(|e| panic!("table {} missing: {}", table, e));
+        }
+    }
+
+    #[test]
+    fn establish_connection_uses_given_uri() {
+        let db = TestDb::new();
+        let c = &mut establish_connection(Some(&db.uri));
+        assert!(sql_query("SELECT 1").execute(c).is_ok());
+    }
+
+    #[test]
+    fn get_or_create_category_is_idempotent() {
+        let db = TestDb::new();
+        let c = &mut db.conn();
+        let a = get_or_create_category(c, "Movies").unwrap();
+        let b = get_or_create_category(c, "Movies").unwrap();
+        let other = get_or_create_category(c, "Games").unwrap();
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.name, "Movies");
+        assert_ne!(a.id, other.id);
+    }
+
+    #[test]
+    fn get_or_create_subcategory_is_idempotent_per_category() {
+        let db = TestDb::new();
+        let c = &mut db.conn();
+        let cat = get_or_create_category(c, "Movies").unwrap();
+        let a = get_or_create_subcategory(c, "StarWars", cat.id).unwrap();
+        let b = get_or_create_subcategory(c, "StarWars", cat.id).unwrap();
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.category_id, cat.id);
+    }
+
+    /// Known bug: `subcategory.name` is UNIQUE across all categories in the migration,
+    /// so e.g. `Movies/Classics` and `Music/Classics` cannot both exist.
+    #[test]
+    #[ignore = "known bug: subcategory name is globally unique (migration up.sql)"]
+    fn same_subcategory_name_in_two_categories() {
+        let db = TestDb::new();
+        let c = &mut db.conn();
+        let movies = get_or_create_category(c, "Movies").unwrap();
+        let music = get_or_create_category(c, "Music").unwrap();
+        let a = get_or_create_subcategory(c, "Classics", movies.id).unwrap();
+        let b = get_or_create_subcategory(c, "Classics", music.id).expect("second Classics");
+        assert_ne!(a.id, b.id);
+    }
+
+    #[test]
+    fn get_or_create_sound_is_idempotent_and_keys_on_name_and_path() {
+        let db = TestDb::new();
+        let c = &mut db.conn();
+        let cat = get_or_create_category(c, "Movies").unwrap();
+        let a = get_or_create_sound(c, "hello", "Movies/hello.wav", 1.5, Some(cat.id), None).unwrap();
+        let b = get_or_create_sound(c, "hello", "Movies/hello.wav", 9.9, None, None).unwrap();
+        assert_eq!(a.id, b.id);
+        assert_eq!(b.duration, 1.5, "existing entry is returned unchanged");
+        assert_eq!(a.play_count, 0);
+        assert_eq!(a.category_id, Some(cat.id));
+
+        let other = get_or_create_sound(c, "hello", "Games/hello.wav", 2.0, None, None).unwrap();
+        assert_ne!(a.id, other.id);
+        // path is unique: same path with a different name is rejected
+        assert!(get_or_create_sound(c, "renamed", "Movies/hello.wav", 1.0, None, None).is_err());
+    }
+
+    #[test]
+    fn load_all_psounds_returns_paths() {
+        let db = TestDb::new();
+        db.seed(3);
+        let all = load_all_psounds(&db.uri).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].name, "sound_01");
+        assert_eq!(all[0].path, "cat/sound_01.wav");
+        assert_eq!(all[2].duration, 3.0);
+    }
+
+    #[test]
+    fn load_all_psounds_fails_without_schema() {
+        let db = TestDb::unmigrated();
+        assert!(load_all_psounds(&db.uri).is_err());
+    }
+}

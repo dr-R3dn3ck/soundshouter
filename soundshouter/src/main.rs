@@ -8,6 +8,8 @@ mod error;
 mod config;
 mod import;
 mod cli;
+#[cfg(test)]
+mod test_util;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -175,5 +177,57 @@ fn main() {
             }
         }
         return;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn clap_definition_is_valid() {
+        Args::command().debug_assert();
+    }
+
+    #[test]
+    fn format_parses_and_prints() {
+        assert!(matches!(Format::from_str("jsonl"), Ok(Format::Jsonl)));
+        assert!(matches!(Format::from_str("paths"), Ok(Format::Paths)));
+        assert!(Format::from_str("xml").is_err());
+        assert_eq!(Format::Jsonl.to_string(), "jsonl");
+        assert_eq!(Format::Paths.to_string(), "paths");
+    }
+
+    #[test]
+    fn parses_subcommands() {
+        let a = Args::try_parse_from(["soundshouter", "import", "/tmp/sounds"]).unwrap();
+        assert!(matches!(a.cmd, Some(Commands::Import { path }) if path == PathBuf::from("/tmp/sounds")));
+
+        let a = Args::try_parse_from(["soundshouter", "list", "paths"]).unwrap();
+        assert!(matches!(a.cmd, Some(Commands::List { format: Format::Paths })));
+
+        let a = Args::try_parse_from(["soundshouter", "reset", "-y", "--include-config"]).unwrap();
+        assert!(matches!(a.cmd, Some(Commands::Reset { yes: true, include_config: true })));
+
+        let a = Args::try_parse_from(["soundshouter", "reset"]).unwrap();
+        assert!(matches!(a.cmd, Some(Commands::Reset { yes: false, include_config: false })));
+
+        let a = Args::try_parse_from(["soundshouter", "config", "--data-dir"]).unwrap();
+        assert!(matches!(a.cmd, Some(Commands::Config { data_dir: true })));
+
+        let a = Args::try_parse_from(["soundshouter", "serve"]).unwrap();
+        assert!(matches!(a.cmd, Some(Commands::Serve)));
+
+        let a = Args::try_parse_from(["soundshouter"]).unwrap();
+        assert!(a.cmd.is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_arguments() {
+        assert!(Args::try_parse_from(["soundshouter", "list", "xml"]).is_err());
+        assert!(Args::try_parse_from(["soundshouter", "list"]).is_err());
+        assert!(Args::try_parse_from(["soundshouter", "import"]).is_err());
+        assert!(Args::try_parse_from(["soundshouter", "unknown"]).is_err());
     }
 }

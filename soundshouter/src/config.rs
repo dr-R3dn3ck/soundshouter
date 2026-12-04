@@ -196,3 +196,96 @@ fn load_config(pth: &PathBuf) -> Result<Config, io::Error> {
 
     Ok(config)
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_is_written_and_reloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let pth = dir.path().join("config.toml");
+        let data = dir.path().join("data");
+        let created = create_default_config(&pth, &data).unwrap();
+
+        let text = fs::read_to_string(&pth).unwrap();
+        assert!(text.starts_with("# soundshouter configuration file"));
+
+        let loaded = load_config(&pth).unwrap();
+        assert_eq!(loaded.general.sound_file_path, data.join("sounds"));
+        assert_eq!(loaded.general.db_uri, data.join("soundshouter.sqlite3").to_str().unwrap());
+        assert_eq!(loaded.general.db_uri, created.general.db_uri);
+        assert!(loaded.api.is_none());
+        assert!(loaded.queue.active);
+        assert_eq!(loaded.queue.ip.to_string(), "127.0.0.1");
+        assert_eq!(loaded.queue.port, 1883);
+        // NOTE: the default topic has a typo ("soudnshouter"); it works because API and
+        // player read the same value, but this test pins it so a change is deliberate.
+        assert_eq!(loaded.queue.topic, "soudnshouter/queue");
+    }
+
+    #[test]
+    fn hand_written_config_is_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let pth = dir.path().join("config.toml");
+        fs::write(&pth, r#"
+[general]
+sound_file_path = "/srv/sounds"
+db_uri = "/srv/db.sqlite3"
+
+[api]
+active = false
+
+[queue]
+active = false
+ip = "::1"
+port = 11883
+topic = "lan/queue"
+"#).unwrap();
+        let c = load_config(&pth).unwrap();
+        assert_eq!(c.general.sound_file_path, PathBuf::from("/srv/sounds"));
+        assert!(c.api.is_some());
+        assert!(!c.queue.active);
+        assert!(c.queue.ip.is_ipv6());
+        assert_eq!(c.queue.port, 11883);
+    }
+
+    #[test]
+    fn missing_config_file_is_an_io_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_config(&dir.path().join("nope.toml")).is_err());
+    }
+
+    #[test]
+    fn rocket_config_contains_database_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let pth = dir.path().join("Rocket.toml");
+        create_api_config(&pth, &"/data/x.sqlite3".to_string()).unwrap();
+        let v: toml::Value = toml::from_str(&fs::read_to_string(&pth).unwrap()).unwrap();
+        let db = &v["default"]["databases"]["soundshouter"];
+        assert_eq!(db["url"].as_str(), Some("/data/x.sqlite3"));
+        assert_eq!(db["timeout"].as_integer(), Some(10));
+    }
+
+    #[test]
+    fn broker_config_is_a_valid_rumqttd_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let pth = dir.path().join("rumqttd.toml");
+        create_broker_config(&pth).unwrap();
+        // same parsing as broker::run_broker
+        let conf: rumqttd::Config = config::Config::builder()
+            .add_source(config::File::with_name(pth.to_str().unwrap()))
+            .build().unwrap()
+            .try_deserialize().unwrap();
+        let v4 = conf.v4.expect("v4 listener");
+        assert_eq!(v4["1"].listen.port(), 1883);
+        assert!(conf.console.is_some());
+    }
+
+    #[test]
+    fn log_config_is_a_valid_log4rs_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let pth = dir.path().join("log4rs.yml");
+        create_log_config(&pth).unwrap();
+        log4rs::config::load_config_file(&pth, Default::default()).expect("valid log4rs config");
+    }
+}

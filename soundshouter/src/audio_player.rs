@@ -156,3 +156,105 @@ impl AudioPlayer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Everything except the actual sound output: `play_audio`/`poll_queue` need an
+    //! audio device (`OutputStream::try_default().unwrap()`) and are not tested here.
+    use super::*;
+    use crate::test_util::{write_wav, TestDb};
+    use rodio::Source;
+
+    fn player(db: &TestDb) -> (AudioPlayer, Pool<ConnectionManager<SqliteConnection>>) {
+        let p = AudioPlayer {
+            db_url: db.uri.clone(),
+            sound_dir: db.dir.path().join("sounds"),
+            ..AudioPlayer::default()
+        };
+        let pool = Pool::builder().max_size(1)
+            .build(ConnectionManager::<SqliteConnection>::new(&db.uri)).unwrap();
+        (p, pool)
+    }
+
+    fn play_count(db: &TestDb, sound_id: i32) -> i32 {
+        use crate::db::schema::sound::dsl::*;
+        sound.filter(id.eq(sound_id)).select(play_count).first(&mut db.conn()).unwrap()
+    }
+
+    #[test]
+    fn default_values() {
+        let p = AudioPlayer::default();
+        assert_eq!(p.queue_ip, "127.0.0.1");
+        assert_eq!(p.queue_port, 1883);
+        assert_eq!(p.queue_keepalive, 10);
+    }
+
+    #[test]
+    fn increment_play_count_increments_only_that_sound() {
+        let db = TestDb::new();
+        db.seed(2);
+        let (p, pool) = player(&db);
+        let mut con = pool.get().unwrap();
+        p.increment_play_count(1, &mut con);
+        p.increment_play_count(1, &mut con);
+        drop(con);
+        assert_eq!(play_count(&db, 1), 2);
+        assert_eq!(play_count(&db, 2), 0);
+    }
+
+    #[test]
+    fn increment_play_count_for_unknown_id_is_harmless() {
+        let db = TestDb::new();
+        db.seed(1);
+        let (p, pool) = player(&db);
+        p.increment_play_count(999, &mut pool.get().unwrap());
+        assert_eq!(play_count(&db, 1), 0);
+    }
+
+    #[test]
+    fn load_audio_opens_file_of_sound() {
+        let db = TestDb::new();
+        db.seed(1); // path cat/sound_01.wav
+        let (p, pool) = player(&db);
+        write_wav(&p.sound_dir.join("cat/sound_01.wav"), 0.25, 8000);
+        let file = p.load_audio(1, &mut pool.get().unwrap()).expect("file");
+
+        // the file returned is what the player would hand to rodio
+        let decoder = rodio::Decoder::new(BufReader::new(file)).expect("decodable WAV");
+        assert_eq!(decoder.sample_rate(), 8000);
+        assert_eq!(decoder.channels(), 1);
+        let secs = decoder.total_duration().map(|d| d.as_secs_f32()).unwrap_or(0.0);
+        assert!((secs - 0.25).abs() < 0.01, "duration {}", secs);
+    }
+
+    #[test]
+    fn load_audio_unknown_id_returns_none() {
+        let db = TestDb::new();
+        db.seed(1);
+        let (p, pool) = player(&db);
+        assert!(p.load_audio(42, &mut pool.get().unwrap()).is_none());
+    }
+
+    #[test]
+    fn load_audio_missing_file_returns_none() {
+        let db = TestDb::new();
+        db.seed(1); // no file written
+        let (p, pool) = player(&db);
+        assert!(p.load_audio(1, &mut pool.get().unwrap()).is_none());
+    }
+
+    #[test]
+    fn load_audio_without_schema_returns_none() {
+        let db = TestDb::unmigrated();
+        let (p, pool) = player(&db);
+        assert!(p.load_audio(1, &mut pool.get().unwrap()).is_none());
+    }
+
+    #[test]
+    fn decoder_rejects_non_audio_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let pth = dir.path().join("x.wav");
+        std::fs::write(&pth, b"definitely not audio").unwrap();
+        assert!(rodio::Decoder::new(BufReader::new(File::open(pth).unwrap())).is_err());
+    }
+}
