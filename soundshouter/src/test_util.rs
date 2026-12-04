@@ -97,6 +97,8 @@ pub fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
+pub const TEST_ADMIN_SECRET: &str = "test-secret-1337";
+
 /// Application config pointing at the given database / MQTT port.
 pub fn test_config(db_uri: &str, sound_dir: PathBuf, mqtt_port: u16, topic: &str) -> Config {
     Config {
@@ -108,6 +110,10 @@ pub fn test_config(db_uri: &str, sound_dir: PathBuf, mqtt_port: u16, topic: &str
             port: mqtt_port,
             topic: topic.to_string(),
         },
+        admin: Some(crate::config::Admin { secret: TEST_ADMIN_SECRET.to_string() }),
+        upload: None,
+        treff: None,
+        leaderboard: None,
     }
 }
 

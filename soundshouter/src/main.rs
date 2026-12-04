@@ -9,6 +9,10 @@ mod config;
 mod import;
 mod cli;
 mod queue;
+mod uploads;
+mod treff;
+mod leaderboard;
+mod events;
 #[cfg(test)]
 mod test_util;
 
