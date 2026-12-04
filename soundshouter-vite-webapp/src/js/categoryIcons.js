@@ -17,8 +17,12 @@ export const ICONS = {
   misc: 'M5 12h.01M12 12h.01M19 12h.01',
 }
 
+/** The megalaessig pixel heart (7x6 grid, drawn filled). */
+export const PIXEL_HEART = 'M1 0h2v1h1V0h2v1h1v2h-1v1h-1v1h-1v1h-1v-1h-1v-1h-1v-1H0V1h1z'
+
 // keyword -> icon; matched against the lower-cased words of the category name
 const KEYWORDS = [
+  ['heart', ['favoriten', 'favorites', 'favourites', 'favs', 'lieblinge']],
   ['film', ['movie', 'movies', 'film', 'filme', 'kino', 'cinema']],
   ['game', ['game', 'games', 'gaming', 'spiel', 'spiele', 'zocken', 'lan']],
   ['music', ['music', 'musik', 'song', 'songs', 'lied', 'lieder']],

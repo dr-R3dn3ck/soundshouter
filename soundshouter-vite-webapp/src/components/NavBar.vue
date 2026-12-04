@@ -1,6 +1,9 @@
 <script setup>
 import { onMounted, onUnmounted, defineEmits, ref } from 'vue'
 import { initFlowbite } from 'flowbite'
+import { createTapCounter } from '../js/treff.js'
+import { nick } from '../js/nick.js'
+import { TICKER_FILLER, onLiveEvent, createTickerEngine } from '../js/live.js'
 
 // --- Import images ---
 import image1 from '../assets/shouting-gamer.svg'
@@ -14,47 +17,144 @@ onMounted(() => {
 })
 
 const filter = ref("")
-defineEmits(["typeEvent"])
+
+defineProps({
+    view: { type: String, default: 'sounds' },
+})
+
+const links = [
+    { view: 'sounds', href: '#', label: 'Shouter' },
+    { view: 'upload', href: '#upload', label: 'Hochladen' },
+    { view: 'leaderboard', href: '#leaderboard', label: 'Leaderboard' },
+    { view: 'keller', href: '#keller', label: 'Kellerkind' },
+    { view: 'admin', href: '#admin', label: 'Admin' },
+]
+const emit = defineEmits(["typeEvent", "egg", "nick"])
+
+// Live ticker. The fixed texts run as an endless loop that is never touched (so it never
+// jumps). Live events run on top, moved by a requestAnimationFrame loop with one shared
+// speed that adapts to how many sounds are played (js/live.js, createTickerEngine):
+// the newest event is always visible within a second, positions never jump. While
+// events run, the loop underneath fades out. Reduced motion: the newest event stands
+// still and replaces the previous one.
+const STATIC_MS = 4000
+const tickerBox = ref(null)
+const runs = ref([])               // rendered events {id, text}
+const els = new Map()              // id -> element
+const engine = createTickerEngine()
+let runId = 0
+let raf = 0, last = 0
+let staticTimer = null
+let stopLive = () => {}
+
+function reducedMotion() {
+    try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches } catch { return false }
+}
+const boxWidth = () => (tickerBox.value ? tickerBox.value.clientWidth : 0) || 1024
+function drop(ids) {
+    if (!ids.length) return
+    ids.forEach(id => els.delete(id))
+    runs.value = runs.value.filter(r => !ids.includes(r.id))
+}
+function frame(t) {
+    const dt = last ? Math.min(0.1, (t - last) / 1000) : 0
+    last = t
+    drop(engine.step(dt, boxWidth()))
+    for (const it of engine.items) {
+        const el = els.get(it.id)
+        if (el) el.style.transform = `translateX(${it.x}px)`
+    }
+    raf = engine.items.length ? requestAnimationFrame(frame) : 0
+    if (!raf) last = 0
+}
+// a new event element is in the DOM: measure it and let it run
+function startRun(el, run) {
+    if (!el || els.has(run.id)) return
+    els.set(run.id, el)
+    if (reducedMotion()) {
+        el.style.transform = 'translateX(16px)'
+        clearTimeout(staticTimer)
+        staticTimer = setTimeout(() => drop([run.id]), STATIC_MS)
+        return
+    }
+    const w = boxWidth()
+    drop(engine.add(run.id, run.text, el.offsetWidth, w))
+    const it = engine.items.find(i => i.id === run.id)
+    if (it) el.style.transform = `translateX(${it.x}px)`
+    if (!raf && typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(frame)
+}
+function onEvent(ev) {
+    const run = { id: ++runId, text: ev.text }
+    // reduced motion: the newest replaces the previous one right away
+    runs.value = reducedMotion() ? [run] : [...runs.value, run]
+    if (reducedMotion()) [...els.keys()].forEach(id => { if (id !== run.id) els.delete(id) })
+}
+// easter egg: five presses on the logo within 2.5 s
+const logoTaps = createTapCounter(5, 2500)
+const eggTaps = ref(0)
+function onLogo() {
+    const open = logoTaps.press()
+    eggTaps.value = open ? 0 : logoTaps.count
+    if (open) emit('egg')
+}
 
 // --- Slideshow logic ---
 const images = [image1, image2, image3, image4]
 const currentImageIndex = ref(0)
 let intervalId = null
 
+// for tests: the engine and one frame step
+defineExpose({ engine, frame })
+
 onMounted(() => {
+    stopLive = onLiveEvent(onEvent)
     intervalId = setInterval(() => {
         currentImageIndex.value = (currentImageIndex.value + 1) % images.length
     }, 5000) // Change image every 5 seconds
 })
 
 onUnmounted(() => {
+    stopLive()
+    cancelAnimationFrame(raf)
+    clearTimeout(staticTimer)
     clearInterval(intervalId)
 })
 </script>
 
 <template>
-  <div class="ml-ticker h-8 box-border hidden md:flex items-center" aria-hidden="true">
-    <div class="ml-ticker__track">
-      <span>+++ LAUTSPRECHER AN, RECHNER AN +++</span><span>SHOUT VERANTWORTUNGSVOLL +++</span><span>ping lan.party: ttl=1337 +++</span>
-      <span>+++ LAUTSPRECHER AN, RECHNER AN +++</span><span>SHOUT VERANTWORTUNGSVOLL +++</span><span>ping lan.party: ttl=1337 +++</span>
+  <div ref="tickerBox" class="ml-ticker h-8 box-border hidden md:flex items-center relative" aria-hidden="true" data-testid="ticker">
+    <div class="ml-ticker__track" :class="{ 'ml-ticker__track--dim': runs.length }" data-testid="ticker-filler">
+      <span v-for="(line, i) in [...TICKER_FILLER, ...TICKER_FILLER]" :key="i">+++ {{ line }}</span>
     </div>
+    <span v-for="run in runs" :key="run.id" :data-run="run.id" class="ml-ticker__run"
+      :ref="el => startRun(el, run)">+++ {{ run.text }} +++</span>
   </div>
   <nav class="bg-void border-b-2 border-line">
     <div class="max-w-[1280px] min-h-[62px] md:min-h-28 flex flex-wrap items-center justify-between gap-y-2 mx-auto px-3 md:px-8 py-2 md:py-3">
-      <a href="#" class="flex items-center gap-3 md:gap-4 no-underline min-w-0">
-        <!-- Dynamic image slideshow: line art on a paper disc -->
+      <div class="flex items-center gap-3 md:gap-4 min-w-0">
+      <!-- Dynamic image slideshow: line art on a paper disc. Pressing it five times opens the easter egg. -->
+      <button type="button" class="ml-egg shrink-0 rounded-full" :class="{ 'ml-egg--warm': eggTaps >= 3 }"
+        aria-label="Soundshouter-Logo (fünfmal drücken: Überraschung)" @click="onLogo">
         <img
           :src="images[currentImageIndex]"
-          class="h-10 w-10 md:h-16 md:w-16 shrink-0 rounded-full bg-paper p-0.5 md:p-1 shadow-[3px_3px_0_var(--color-magenta-hot)] md:shadow-[4px_4px_0_var(--color-magenta-hot)] transition-opacity duration-500"
-          alt="Soundshouter Icon"
+          class="h-10 w-10 md:h-16 md:w-16 rounded-full bg-paper p-0.5 md:p-1 shadow-[3px_3px_0_var(--color-magenta-hot)] md:shadow-[4px_4px_0_var(--color-magenta-hot)] transition-opacity duration-500"
+          alt=""
         />
+      </button>
+      <a href="#" class="flex items-center no-underline min-w-0">
         <span class="flex flex-col gap-1">
           <span class="ml-logo whitespace-nowrap text-[19px] md:text-[26px]">Sound<b>shout</b>er<i>.</i></span>
           <span class="hidden md:block font-mono text-xs text-ink-muted">// soundboard für die LAN</span>
         </span>
       </a>
+      </div>
 
       <div class="flex items-center gap-2 md:order-2">
+        <!-- desktop: nickname in the bar; phones: in the menu (keeps the bar in one row) -->
+        <button type="button" @click="emit('nick')" :aria-label="`Nickname: ${nick} (ändern)`" data-testid="nick-chip"
+          class="hidden md:inline-flex items-center gap-1.5 h-11 max-w-[11rem] px-3 rounded-full border-2 border-line-strong text-ink hover:border-cyan font-mono text-sm">
+          <span class="text-ink-muted">Du:</span><span class="truncate text-cyan font-bold">{{ nick }}</span>
+        </button>
         <button type="button" data-collapse-toggle="navbar-search" aria-controls="navbar-search"
           aria-expanded="false"
           class="md:hidden inline-flex items-center justify-center w-11 h-11 shrink-0 rounded-sm border-2 border-line-strong text-ink hover:border-cyan">
@@ -80,7 +180,7 @@ onUnmounted(() => {
             class="block w-full h-12 ps-10 pe-3 font-sans text-[15px] text-ink bg-panel border-2 border-line rounded-md transition-colors hover:border-line-strong focus:border-cyan focus:outline-none"
             placeholder="Sound suchen …"
             v-model="filter"
-            @input="$emit('typeEvent', filter)"
+            @input="emit('typeEvent', filter)"
           />
         </div>
 
@@ -110,16 +210,22 @@ onUnmounted(() => {
             class="block w-full h-12 ps-10 pe-3 font-sans text-[15px] text-ink bg-panel border-2 border-line rounded-md transition-colors hover:border-line-strong focus:border-cyan focus:outline-none"
             placeholder="Sound suchen …"
             v-model="filter"
-            @input="$emit('typeEvent', filter)"
+            @input="emit('typeEvent', filter)"
           />
         </div>
 
         <ul
           class="flex flex-col gap-1 p-1 md:p-0 mt-2 md:mt-0 font-medium bg-panel border-2 border-line rounded-md md:flex-row md:bg-transparent md:border-0">
-          <li>
-            <a href="#"
-              class="block px-3 py-2 rounded-sm text-[15px] text-magenta no-underline hover:bg-magenta hover:text-on-accent"
-              aria-current="page">Shouter</a>
+          <li class="md:hidden">
+            <button type="button" @click="emit('nick')" :aria-label="`Nickname: ${nick} (ändern)`" data-testid="nick-chip-mobile"
+              class="w-full text-left px-3 py-2 rounded-sm text-[15px] font-mono hover:bg-magenta hover:text-on-accent">
+              Du: <span class="text-cyan font-bold">{{ nick }}</span> <span class="text-ink-muted text-xs">(ändern)</span>
+            </button>
+          </li>
+          <li v-for="link in links" :key="link.view">
+            <a :href="link.href" :aria-current="view === link.view ? 'page' : undefined"
+              class="block px-3 py-2 rounded-sm text-[15px] no-underline transition-colors hover:bg-magenta hover:text-on-accent"
+              :class="view === link.view ? 'text-magenta' : 'text-ink'">{{ link.label }}</a>
           </li>
         </ul>
       </div>

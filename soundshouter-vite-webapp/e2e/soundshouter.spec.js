@@ -123,7 +123,7 @@ test('mobile: category chips filter the list and SHOUT is reachable', async ({ p
   await games.click()
   await expect.poll(() => sorted(rowNames(page))).toEqual(['coin', 'shotgun'])
   await expect(games).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.locator('main .ml-label')).toHaveText('02 // SOUNDS // GAMES')
+  await expect(page.locator('#sounds-label')).toHaveText('02 // SOUNDS // GAMES')
   const shout = rows(page).filter({ hasText: 'coin' }).getByRole('button', { name: /SHOUT/ })
   await expect(shout).toBeInViewport()
   const box = await shout.boundingBox()
@@ -145,6 +145,33 @@ test('desktop: collapsed sidebar is an icon rail that still filters', async ({ p
   await expect(movies).toHaveAttribute('aria-pressed', 'true')
   await page.getByRole('button', { name: 'Kategorien ausklappen' }).click()
   await expect(rail).toHaveClass(/w-64/)
+})
+
+test('favourites: heart, start page, quick selection, kept after reload', async ({ page }) => {
+  await expect(page.getByRole('list', { name: 'Favoriten' })).toHaveCount(0)
+  const heart = rows(page).filter({ hasText: 'coin' }).getByRole('button', { name: 'Favorit: coin' })
+  await heart.click()
+  await expect(heart).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('list', { name: 'Favoriten' })).toHaveText('coin')
+
+  await page.reload()
+  await expect(rows(page)).toHaveCount(ALL_NAMES.length)
+  await expect(page.getByRole('list', { name: 'Favoriten' })).toHaveText('coin')
+  expect(await page.evaluate(() => localStorage.getItem('soundshouter.favorites'))).toMatch(/^\[\d+\]$/)
+
+  // first entry of the quick selection filters to the favourites
+  await expect(sidebarNames(page).first()).toHaveText('Favoriten')
+  await sidebar(page).first().click()
+  await expect(rowNames(page)).toHaveText(['coin'])
+
+  // one tap in the favourites bar plays it
+  const resp = page.waitForResponse(r => r.url().includes('/api/v1/play/') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'SHOUT coin', exact: true }).click()
+  expect((await resp).status()).toBe(200)
+
+  // phones: favourites entry first in the footer icon bar
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByRole('list', { name: 'Kategorien' }).getByRole('button').first()).toHaveAttribute('aria-label', 'Favoriten')
 })
 
 test('embedded API docs are reachable', async ({ page }) => {

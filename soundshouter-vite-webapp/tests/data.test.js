@@ -157,7 +157,7 @@ describe('API calls', () => {
   it('shoutNow posts the sound id to the play endpoint', () => {
     axios.post.mockResolvedValue({ data: 7 })
     data.shoutNow(7)
-    expect(axios.post).toHaveBeenCalledWith('/api/v1/play/7')
+    expect(axios.post).toHaveBeenCalledWith('/api/v1/play/7', null, { headers: { 'X-Nick': expect.any(String) } })
   })
 
   it('shoutNow does not throw on errors', async () => {

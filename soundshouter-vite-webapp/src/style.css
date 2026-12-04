@@ -59,6 +59,7 @@
 
   html {
     background: var(--color-void);
+    color-scheme: dark; /* native controls (audio player, scrollbars) follow the dark design */
   }
 
   body {
@@ -189,6 +190,18 @@
     font-style: normal;
   }
 
+  /* Easter egg trigger (the logo disc): a real button, looks like the logo.
+     From the third press on it starts to glow in malz (rewards only). */
+  .ml-egg {
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    transition: box-shadow .2s, transform .1s;
+  }
+  .ml-egg:active { transform: translate(1px, 1px); }
+  .ml-egg--warm { box-shadow: 0 0 0 3px var(--color-malz), 0 0 18px var(--color-malz); }
+
   /* Blinking cursor */
   .ml-cursor {
     display: inline-block;
@@ -215,6 +228,17 @@
     white-space: nowrap;
     width: max-content;
     animation: ml-marquee 38s linear infinite;
+    transition: opacity .3s;
+  }
+  /* live events run in their own lane on top; the loop fades out meanwhile */
+  .ml-ticker__track--dim { opacity: 0; }
+  .ml-ticker__run {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    translate: 0 -50%;
+    white-space: nowrap;
+    will-change: transform;
   }
 
   /* Short glitch when hovering the highlighted headline word */

@@ -22,7 +22,7 @@ describe('SoundElement', () => {
 
   it('SHOUT button emits the sound id', async () => {
     const w = mount(SoundElement, { props })
-    await w.find('button').trigger('click')
+    await w.find('.ml-shout').trigger('click')
     expect(w.emitted('emitShoutEvent')).toHaveLength(1)
     expect(w.emitted('emitShoutEvent')[0][0]).toBe(5)
   })
@@ -40,7 +40,7 @@ describe('SoundElement design details', () => {
     vi.useFakeTimers()
     const w = mount(SoundElement, { props })
     expect(w.find('[role=status]').text()).toBe('')
-    await w.find('button').trigger('click')
+    await w.find('.ml-shout').trigger('click')
     expect(w.find('[role=status]').text()).toBe('+1 GESHOUTET')
     vi.advanceTimersByTime(1500)
     await w.vm.$nextTick()

@@ -4,7 +4,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { SOUND_FILES, TOPIC, silentWav } from './fixtures.js'
+import { SOUND_FILES, TOPIC, ADMIN_SECRET, silentWav } from './fixtures.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const BIN = process.env.SOUNDSHOUTER_BIN ?? resolve(here, '../../soundshouter/target/debug/soundshouter')
@@ -53,6 +53,9 @@ active = true
 ip = "127.0.0.1"
 port = ${mqttPort}
 topic = "${TOPIC}"
+
+[admin]
+secret = "${ADMIN_SECRET}"
 `)
   writeFileSync(join(configDir, 'Rocket.toml'), `[default]
 address = "127.0.0.1"

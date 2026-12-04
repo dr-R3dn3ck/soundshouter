@@ -5,6 +5,7 @@ export const subcategories = ref([])
 export const categories = ref([])
 
 import axios from './axios';  // Import the Axios instance you configured
+import { nickHeaders } from './nick.js'
 // Axios
 
 // export function getSounds() {
@@ -85,6 +86,7 @@ export async function fetchAll(path) {
 export function getSounds() {
     return fetchAll('/api/v1/sounds')
         .then(function (data) {
+            sounds.value.length = 0 // reloads (e.g. after an approval) replace the list
             sounds.value.push(...data)
             filterSounds("", sounds)
         })
@@ -187,7 +189,7 @@ export function filterSoundsBySubCatergorie(id, e) {
 
 export function shoutNow(id, e) {
     //console.log(id)
-    axios.post('/api/v1/play/'+id)
+    axios.post('/api/v1/play/'+id, null, { headers: nickHeaders() })
       .then(function (response) {
         console.log(response);
       })
@@ -411,3 +413,20 @@ export function shoutNow(id, e) {
 //     //console.log("Shouting sound with ID:", id)
 //     // Fake action — replace with real request if needed
 // }
+
+// Favourites view: only the sounds marked with the heart
+import { favorites } from './favorites.js'
+
+export function filterFavorites() {
+    soundsFiltered.value.length = 0
+    for (var i = 0; i < sounds.value.length; i++) {
+        if (favorites.value.includes(sounds.value[i].id)) {
+            soundsFiltered.value.push(sounds.value[i])
+        }
+    }
+}
+
+/** Loads sounds, categories and subcategories again (e.g. after an approval). */
+export function reloadAll() {
+    return Promise.all([getSounds(), getCategories(), getSubcategories()])
+}
