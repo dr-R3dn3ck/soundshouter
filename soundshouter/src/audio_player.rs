@@ -25,23 +25,22 @@ pub trait AudioOutput {
 
 /// Plays sounds on the default audio device of the system.
 pub struct RodioOutput {
-    // the stream must be kept alive for as long as sounds are played
-    _stream: rodio::OutputStream,
-    handle: rodio::OutputStreamHandle,
+    // the device sink must be kept alive for as long as sounds are played
+    sink: rodio::MixerDeviceSink,
 }
 
 impl RodioOutput {
     pub fn try_default() -> Result<Self, String> {
-        let (stream, handle) = rodio::OutputStream::try_default().map_err(|e| e.to_string())?;
-        Ok(RodioOutput { _stream: stream, handle })
+        let mut sink = rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| e.to_string())?;
+        sink.log_on_drop(false);
+        Ok(RodioOutput { sink })
     }
 }
 
 impl AudioOutput for RodioOutput {
     fn play(&self, source: SoundSource) -> Result<(), String> {
-        let sink = rodio::Sink::try_new(&self.handle).map_err(|e| e.to_string())?;
-        sink.append(source);
-        sink.detach();
+        // the mixer plays all added sources at the same time (sounds may overlap)
+        self.sink.mixer().add(source);
         Ok(())
     }
 }
@@ -273,8 +272,8 @@ mod tests {
 
         // the file returned is what the player would hand to rodio
         let decoder = rodio::Decoder::new(BufReader::new(file)).expect("decodable WAV");
-        assert_eq!(decoder.sample_rate(), 8000);
-        assert_eq!(decoder.channels(), 1);
+        assert_eq!(decoder.sample_rate().get(), 8000);
+        assert_eq!(decoder.channels().get(), 1);
         let secs = decoder.total_duration().map(|d| d.as_secs_f32()).unwrap_or(0.0);
         assert!((secs - 0.25).abs() < 0.01, "duration {}", secs);
     }
@@ -333,7 +332,7 @@ mod output_tests {
             if self.fail {
                 return Err("device gone".to_string());
             }
-            let (rate, channels) = (source.sample_rate(), source.channels());
+            let (rate, channels) = (source.sample_rate().get(), source.channels().get());
             let samples = source.count();
             self.played.lock().unwrap().push((rate, channels, samples));
             if let Some(n) = &self.notify {
