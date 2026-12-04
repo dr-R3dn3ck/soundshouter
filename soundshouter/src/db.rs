@@ -22,8 +22,28 @@ pub fn establish_connection(uri: Option<&String>) -> SqliteConnection {
     else {
         &env::var("DATABASE_URL").expect("DATABASE_URL must be set")
     };
-    SqliteConnection::establish(&database_url)
-        .unwrap_or_else(|_| panic!("Error connecting to {}", database_url))
+    let mut conn = SqliteConnection::establish(&database_url)
+        .unwrap_or_else(|_| panic!("Error connecting to {}", database_url));
+    configure_connection(&mut conn).unwrap_or_else(|e| panic!("Error configuring {}: {}", database_url, e));
+    conn
+}
+
+/// Lets concurrent connections (API, audio player, CLI) wait for a lock instead of
+/// failing immediately with "database is locked". WAL allows reads during writes.
+/// Rocket's own pool uses the same pragmas (busy_timeout 1000 ms).
+pub fn configure_connection(conn: &mut SqliteConnection) -> QueryResult<()> {
+    use diesel::connection::SimpleConnection;
+    conn.batch_execute("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;")
+}
+
+/// r2d2 hook that applies [`configure_connection`] to every pooled connection.
+#[derive(Debug)]
+pub struct SqliteCustomizer;
+
+impl diesel::r2d2::CustomizeConnection<SqliteConnection, diesel::r2d2::Error> for SqliteCustomizer {
+    fn on_acquire(&self, conn: &mut SqliteConnection) -> Result<(), diesel::r2d2::Error> {
+        configure_connection(conn).map_err(diesel::r2d2::Error::QueryError)
+    }
 }
 
 use crate::db::models::*;
@@ -243,6 +263,41 @@ mod tests {
         assert_eq!(all[0].name, "sound_01");
         assert_eq!(all[0].path, "cat/sound_01.wav");
         assert_eq!(all[2].duration, 3.0);
+    }
+
+    /// A writer waits for another writer's lock instead of failing with
+    /// "database is locked" (this used to happen between API, player and CLI).
+    #[test]
+    fn concurrent_writer_waits_for_lock() {
+        use diesel::connection::SimpleConnection;
+        let db = TestDb::new();
+        db.seed(1);
+        let mut holder = db.conn();
+        holder.batch_execute("BEGIN IMMEDIATE; UPDATE sound SET play_count = play_count + 1;").unwrap();
+
+        let uri = db.uri.clone();
+        let writer = std::thread::spawn(move || {
+            let c = &mut establish_connection(Some(&uri));
+            sql_query("UPDATE sound SET play_count = play_count + 1").execute(c)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        holder.batch_execute("COMMIT;").unwrap();
+        writer.join().unwrap().expect("second writer must wait, not fail");
+
+        let all = load_all_psounds(&db.uri).unwrap();
+        assert_eq!(all[0].play_count, 2);
+    }
+
+    #[test]
+    fn pooled_connections_get_busy_timeout() {
+        use diesel::r2d2::{ConnectionManager, Pool};
+        #[derive(QueryableByName)]
+        struct Timeout { #[diesel(sql_type = diesel::sql_types::Integer)] timeout: i32 }
+        let db = TestDb::new();
+        let pool = Pool::builder().max_size(1).connection_customizer(Box::new(SqliteCustomizer))
+            .build(ConnectionManager::<SqliteConnection>::new(&db.uri)).unwrap();
+        let t: Timeout = sql_query("PRAGMA busy_timeout").get_result(&mut pool.get().unwrap()).unwrap();
+        assert_eq!(t.timeout, 5000);
     }
 
     #[test]

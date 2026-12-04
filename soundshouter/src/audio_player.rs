@@ -195,6 +195,7 @@ impl AudioPlayer {
 
         let manager = ConnectionManager::<SqliteConnection>::new(&self.db_url);
         let pool = Pool::builder()
+            .connection_customizer(Box::new(crate::db::SqliteCustomizer))
             .build(manager)
             .expect("Failed to create the pool.");
 
