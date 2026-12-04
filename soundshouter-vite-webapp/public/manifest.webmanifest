@@ -1,0 +1,13 @@
+{
+  "name": "Soundshouter",
+  "short_name": "Soundshouter",
+  "description": "Soundboard für die LAN",
+  "lang": "de",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0D0B10",
+  "theme_color": "#0D0B10",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

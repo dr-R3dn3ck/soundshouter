@@ -222,7 +222,10 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
     let content_type = _file
         .extension()
         .and_then(OsStr::to_str)
-        .and_then(ContentType::from_extension)
+        .and_then(|ext| match ext {
+            "webmanifest" => Some(ContentType::new("application", "manifest+json")),
+            _ => ContentType::from_extension(ext),
+        })
         .unwrap_or(ContentType::Bytes);
     let etag = format!("\"{}\"", asset.metadata.sha256_hash().iter()
         .take(16).map(|b| format!("{:02x}", b)).collect::<String>());
@@ -536,6 +539,10 @@ mod tests {
 
         let r = c.get("/index.html").dispatch();
         assert_eq!(r.status(), Status::Ok);
+        let r = c.get("/manifest.webmanifest").dispatch();
+        assert_eq!(r.status(), Status::Ok);
+        assert_eq!(r.content_type().map(|c| c.to_string()), Some("application/manifest+json".to_string()));
+        assert_eq!(c.get("/favicon.svg").dispatch().content_type(), Some(ContentType::SVG));
         assert_eq!(c.get("/does-not-exist.js").dispatch().status(), Status::NotFound);
         assert_eq!(c.get("/api/v1/unknown").dispatch().status(), Status::NotFound);
     }

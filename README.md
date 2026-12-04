@@ -1,112 +1,208 @@
 # soundshouter - play sounds whenever needed
 
-Wer kennt das nicht - Du sitzt mit deinen Dudes bei einer gepflegten Partie Mensch-Ärgere-Dich, Du rasierst gerade zwei gegnerische Spielfiguren übern Rasen, und denkst Dir "ULTRAKILL". Wenn jetzt der zugehörige Sound in klassischer Quake 3 Manier aus den Lautsprechern käme, um deinen Sieg zu zementieren - ein Traum würde in Erfüllung gehen! Gut, dass wir hier den soundshouter mit genau dieser Funktionalität entwickeln. 
+Wer kennt das nicht - Du sitzt mit deinen Dudes bei einer gepflegten Partie Mensch-Ärgere-Dich, Du rasierst gerade zwei gegnerische Spielfiguren übern Rasen, und denkst Dir "ULTRAKILL". Wenn jetzt der zugehörige Sound in klassischer Quake 3 Manier aus den Lautsprechern käme, um deinen Sieg zu zementieren - ein Traum würde in Erfüllung gehen! Gut, dass wir hier den soundshouter mit genau dieser Funktionalität entwickeln.
 
-# Features 
+# Features
 
-## Playback von beliebigen lokalen Sounddateien 
+* **Playback lokaler Sounddateien** über die Lautsprecher am Server, optimiert für kurze Sequenzen. Mehrere Sounds dürfen sich überlagern.
+* **Automatisches Einlesen**: Ordnerstruktur mit Audiodateien (mp3/ogg/wav/flac) vorlegen, der soundshouter macht daraus Kategorien und Unterkategorien.
+* **Web-App** (im Server eingebettet): Suche, Kategorien, Favoriten, Live-Ticker, Nicknames und Bestenliste.
+* **Uploads mit Freigabe**: Jeder kann Sounds hochladen und zuschneiden, ein Admin gibt sie frei oder lehnt sie ab. Admins können Sounds zurückziehen, kürzen, umsortieren und Kategorien verwalten.
+* **Admin-Steuerung**: Wiedergabe pausieren und fortsetzen, Server beenden.
+* **MQTT-Queue**: Der eingebettete Broker nimmt Sound-IDs entgegen, z. B. von Hardware-Buttons (ESP32 und Ähnliches).
+* **Spiele**: ein verstecktes Jump'n'Run (Logo fünfmal antippen oder Konami-Code) und "Kellerkind".
 
-Der Soundshouter ist darauf optimiert, kurze Audiosequenzen über lokal angeschlossene Lautsprecher abzuspielen. 
-
-## Automatisches Einlesen der Soundfiles
-
-Spare dir das händische Zuweisen von Buttons zu Soundfiles. Erstelle lieber eine Ordnerstruktur mit Audiodateien (mp3/ogg/wav), lege Sie dem soundshouter vor und er erkennt selbstständig, welche Sounds in welcher Hierarchie auswählbar sind
-
-## Multi-Interface Konzept
-
-Das Programm soll folgende Eingabemethoden unterstützen:
-* [x] Eingabe über ein Web-Interface (click button to play sound)
-* [ ] Eingabe über ein Bedienfenster (click button to play sound)
-* [ ] Anbindung an MQTT (select / play sound, report playback to MQTT channel)
+Eingabemethoden:
+* [x] Web-Interface (click button to play sound)
+* [x] MQTT (Sound-ID auf das Queue-Topic senden)
+* [ ] Bedienfenster
 
 # Installation
 
-## Soundshouter Server 
+## Fertiges Binary
 
-Der Server enthält eine API, Audiowiedergabe und MQTT queue.
-Die Webapp wird eingebettet, und durch den Server ausgeliefert.
+Die CI baut für jeden Stand Binaries für Intel/AMD (`x86_64`) und ARM (`aarch64`, Raspberry Pi 3/4/5 mit 64-Bit-System). Sie liegen als Artefakte am jeweiligen Lauf unter *Actions* und bei getaggten Versionen unter *Releases*.
 
-[rustup / rust installieren](https://rustup.rs/)
-
-Abhängigkeiten
-* debian: libsqlite3-dev
-* fedora: sqlite-devel (sqlite version 3 wird benötigt)
-* cpal 
-* debian: libasound2-dev 
-* fedora: alsa-lib-devel
-
-*Kompilieren*
-```bash
-cargo build
-```
-
-*Sounds importieren*
-```bash
-soundshouter import <sounds ordner>
-```
-
-*Server starten (Entwicklungsumgebung)*
-```bash
-soundshouter serve
-```
-
-## Webapp
-
-[npm Installieren](https://docs.npmjs.com/downloading-and-installing-node-js-and-npm)
-```bash
-# dependencies Installieren
-npm install
-
-# build
-npm run build
-
-# test server starten
-npm run dev
-```
+Die Binaries brauchen nur glibc ab 2.28 und ALSA (`libasound.so.2`). Das haben Debian ab 10, Ubuntu ab 20.04, Raspberry Pi OS ab Buster, Fedora, Arch und alle anderen gängigen Distributionen mit Sound. SQLite ist einkompiliert.
 
 ```bash
-# dev container
-{
-    "name": "Ubuntu",
-    "image": "mcr.microsoft.com/devcontainers/base:jammy",
-    "forwardPorts": [5173, 8000],  // Forward both port 5173 (for frontend) and port 8000 (for Rocket server)
-    "workspaceFolder": "/workspaces/Projects",
-    "postCreateCommand": "/bin/bash -c '\
-        sudo apt update && \
-        sudo apt install -y pkg-config libasound2-dev libsqlite3-dev && \
-        if [ -d \"soundshouter\" ]; then rm -rf soundshouter; fi && \
-        git clone https://github.com/dr-R3dn3ck/soundshouter.git &&\
-        cd soundshouter/soundshouter-vite-webapp && \
-        echo \"📁 Entered soundshouter-vite-webapp\" && ls -la && \
-        git switch unified && \
-        curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.5/install.sh | bash && \
-        export NVM_DIR=\"$HOME/.nvm\" && \
-        [ -s \"$NVM_DIR/nvm.sh\" ] && . \"$NVM_DIR/nvm.sh\" && \
-        nvm install --lts && \
-        npm install -g vite && \
-        npm install && \
-        cd ../soundshouter-vite-webapp && \
-        npm install && \
-        npm run build && \
-        cd ../soundshouter && \
-        echo \"📁 Entered the soundshouter directory\" && ls -la && \
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh && \
-        source $HOME/.cargo/env && \
-        rustup install nightly && \
-        rustup default nightly && \
-        cargo build'"
-    ,
-    "ports": [
-        "8000:8000"  // Explicitly publish the 8000 port for Rocket server
-    ]
-}
+tar xzf soundshouter-*-linux-*.tar.gz
+cd soundshouter-*/
+./soundshouter import <sounds ordner>
+./soundshouter serve
 ```
+
+## Selbst bauen
+
+Benötigt werden [Rust](https://rustup.rs/), [Node.js mit npm](https://docs.npmjs.com/downloading-and-installing-node-js-and-npm) und die Entwicklerpakete für ALSA und SQLite 3:
+
+* Debian/Ubuntu/Raspberry Pi OS: `libasound2-dev libsqlite3-dev pkg-config`
+* Fedora: `alsa-lib-devel sqlite-devel`
+* Arch: `alsa-lib sqlite`
 
 ```bash
-#run server with
-ROCKET_ADDRESS=0.0.0.0 target/debug/soundshouter serve
-#for dev run vite like
-npm run dev -- --host
-
+make build    # baut erst die Web-App, dann den Server (der sie einbettet)
+soundshouter/target/release/soundshouter serve
 ```
 
+Die Reihenfolge ist wichtig: Der Server bettet `soundshouter-vite-webapp/dist` beim Kompilieren ein.
+
+# Benutzung
+
+```bash
+soundshouter import <ordner>   # Sounds einlesen: <Kategorie>/[<Unterkategorie>/]<name>.wav
+soundshouter serve             # API, Web-App, MQTT-Broker und Audio-Player starten
+soundshouter list paths        # alle Sounds auflisten (oder: list jsonl)
+soundshouter backup <ordner>   # Datenbank und Sounddateien sichern, auch im laufenden Betrieb
+soundshouter config --data-dir # Datenordner anzeigen
+soundshouter reset             # Datenbank und Sounds löschen (--include-config: auch die Konfiguration)
+```
+
+Nach `serve` läuft die Web-App auf <http://127.0.0.1:8000>, die API-Dokumentation auf `/swagger-ui/`.
+
+## Als Dienst (systemd)
+
+`deploy/soundshouter.service` ist eine User-Unit, die Schritte stehen in der Datei. Kurz:
+
+```bash
+cp soundshouter ~/.local/bin/
+cp deploy/soundshouter.service ~/.config/systemd/user/
+systemctl --user enable --now soundshouter
+loginctl enable-linger "$USER"
+```
+
+# Konfiguration
+
+Beim ersten Start entstehen vier Dateien in `~/.config/soundshouter/`:
+
+| Datei | Inhalt |
+| --- | --- |
+| `config.toml` | Einstellungen des soundshouter (siehe unten) |
+| `rumqttd.toml` | MQTT-Broker: Adresse, Port, Logins |
+| `Rocket.toml` | Datenbank-Anbindung des Webservers |
+| `log4rs.yml` | Logging |
+
+Daten (Datenbank, Sounds, wartende Uploads) liegen in `~/.local/share/soundshouter/`. Vorhandene Dateien werden bei Updates nicht überschrieben. Neue Abschnitte sind optional und haben Standardwerte.
+
+## Im Netzwerk erreichbar machen
+
+Standardmäßig lauscht die Web-App nur auf `127.0.0.1`. Für das LAN in `config.toml`:
+
+```toml
+[api]
+address = "0.0.0.0"
+port = 8000
+```
+
+(`ROCKET_ADDRESS=0.0.0.0` als Umgebungsvariable geht weiterhin.)
+
+## Admin
+
+Es gibt keine Benutzerverwaltung. Admins weisen sich in der Web-App unter *Admin* mit einem Secret aus:
+
+```toml
+[admin]
+secret = "..."   # lang und zufällig, z. B. aus: openssl rand -hex 24
+```
+
+Ohne Secret sind alle Admin-Funktionen aus. Nach fünf falschen Versuchen ist die Adresse eine Minute gesperrt.
+
+Admins können Uploads freigeben oder ablehnen, Sounds und Kategorien verwalten, die Bestenliste bereinigen, die **Wiedergabe pausieren und fortsetzen** und den **Server beenden**. Während der Pause wird nichts abgespielt, auch nicht über MQTT; laufende Sounds brechen sofort ab.
+
+## Limits
+
+Alle Werte sind optional, gezeigt sind die Standardwerte. `0` schaltet ein Limit ab.
+
+```toml
+[limits]                    # pro Client-Adresse
+play_interval_ms = 150      # Mindestabstand zwischen zwei SHOUTs
+upload_interval_secs = 5    # Mindestabstand zwischen zwei Uploads
+max_pending_uploads = 50    # so viele Uploads dürfen auf Freigabe warten
+admin_max_failures = 5      # falsche Admin-Secrets bis zur Sperre
+admin_lock_secs = 60
+
+[player]                    # gilt für alles, was abgespielt wird, auch über MQTT
+max_concurrent = 8          # gleichzeitig laufende Sounds
+max_per_second = 5          # neue Sounds pro Sekunde (kurzzeitig das Doppelte)
+
+[upload]
+max_seconds = 30
+max_bytes = 10485760
+```
+
+Weitere Abschnitte (`[treff]`, `[leaderboard]`) sind in der erzeugten `config.toml` beschrieben.
+
+## MQTT und Hardware-Buttons
+
+Der eingebettete Broker lauscht auf `0.0.0.0:1883` und ist damit im Netzwerk erreichbar. Ein Gerät spielt einen Sound, indem es dessen ID als Text auf das Queue-Topic sendet:
+
+```bash
+mosquitto_pub -h <server> -t soundshouter/queue -m 42
+```
+
+Das Topic steht unter `[queue] topic` in der `config.toml`. Die IDs zeigt `soundshouter list jsonl` oder `/api/v1/sounds`.
+
+Der Broker ist absichtlich offen. Wer ihn absichern will, hat diese Möglichkeiten:
+
+1. **Login verlangen.** In `rumqttd.toml` Benutzer anlegen und dem Server selbst einen davon geben:
+
+   ```toml
+   # rumqttd.toml
+   [v4.1.connections.auth]
+   soundshouter = "ein-langes-passwort"
+   button1 = "noch-ein-passwort"
+   ```
+
+   ```toml
+   # config.toml
+   [queue]
+   username = "soundshouter"
+   password = "ein-langes-passwort"
+   ```
+
+   Danach nimmt der Broker nur noch angemeldete Clients an. Das Passwort geht unverschlüsselt über das Netz, schützt also vor Spaßvögeln, nicht vor Mitlesern.
+2. **Player-Limits** (`[player]`, siehe oben) begrenzen, was ein Client anrichten kann, egal wie er sendet. Sie sind immer aktiv.
+3. **Pause** in der Admin-Ansicht stoppt alles sofort, auch Nachrichten direkt an den Broker.
+4. **Netzwerk einschränken**: `listen` in `rumqttd.toml` auf die Adresse einer bestimmten Schnittstelle setzen (z. B. ein eigenes WLAN für die Buttons) oder Port 1883 per Firewall nur für die Geräte freigeben.
+
+Die Metrik-Konsole des Brokers (Port 3030) ist bei neuen Installationen nur lokal erreichbar. Bestehende `rumqttd.toml` bleiben unverändert: dort ggf. `[console] listen` von `0.0.0.0:3030` auf `127.0.0.1:3030` stellen.
+
+## Hinter einem Reverse Proxy
+
+Die Limits gelten pro Client-Adresse. Hinter einem Proxy (z. B. Caddy oder nginx für TLS) kommen alle Anfragen von dessen Adresse. Dann den Header nennen, in dem der Proxy die echte Adresse mitschickt:
+
+```toml
+[api]
+ip_header = "X-Real-IP"
+```
+
+Ohne Proxy darf das nicht gesetzt sein, sonst kann jeder Client seine Adresse fälschen und die Limits umgehen. Der Proxy muss SSE (`/api/v1/events`) und WebSockets (`/api/v1/treff/ws`) durchreichen.
+
+# Entwicklung
+
+```bash
+make test   # Tests der Web-App (vitest), Build, Tests des Servers (cargo test)
+make e2e    # Browser-Tests (Playwright) gegen den echten Server
+```
+
+Die Browser-Tests brauchen kein Audiogerät: ALSA spielt ins Null-Device. `E2E_AUDIO=1 make e2e` nutzt das echte.
+
+Web-App mit Hot Reload neben einem laufenden Server:
+
+```bash
+soundshouter/target/debug/soundshouter serve    # Terminal 1
+cd soundshouter-vite-webapp && npm run dev      # Terminal 2, leitet /api an Port 8000 weiter
+```
+
+Die CI (`.github/workflows/ci.yml`) führt bei jedem Push und Pull Request alle Tests aus und baut die Binaries für `x86_64` und `aarch64` (`ci/build-release.sh`). Ein Tag `v1.2.3` erzeugt ein Release mit beiden Archiven.
+
+## Aufbau
+
+```
+soundshouter/               Server (Rust): Rocket-API, rumqttd-Broker, Audio-Player (rodio), SQLite (Diesel)
+soundshouter-vite-webapp/   Web-App (Vue 3, Vite, Tailwind), wird in den Server eingebettet
+deploy/                     systemd-Unit
+ci/                         Build-Skript für die Release-Binaries
+```
+
+Ein `POST /api/v1/play/<id>` legt die ID auf das MQTT-Topic, der Audio-Player im selben Prozess spielt sie ab. Externe MQTT-Clients nehmen denselben Weg.

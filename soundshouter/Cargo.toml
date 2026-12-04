@@ -29,6 +29,13 @@ log4rs = "1.4.0"
 rust-embed = "8.9.0"
 rand = "0.9"
 rocket_ws = "0.1.1"
+# only for the `bundled-sqlite` feature; the version must match diesel's
+libsqlite3-sys = { version = "0.40", optional = true, features = ["bundled"] }
+
+[features]
+# Compiles SQLite into the binary instead of linking the system library, so release
+# binaries do not depend on the SQLite version of the distribution (used by the CI).
+bundled-sqlite = ["dep:libsqlite3-sys"]
 
 [dev-dependencies]
 tempfile = "3.27.0"

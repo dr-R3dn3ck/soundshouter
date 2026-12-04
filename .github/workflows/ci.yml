@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Unit and integration tests of the web app and the server.
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: soundshouter-vite-webapp/package-lock.json
+      - name: System libraries (ALSA, SQLite)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libsqlite3-dev
+      - name: Web app tests
+        working-directory: soundshouter-vite-webapp
+        run: |
+          npm ci
+          npm test
+      - name: npm audit (report only)
+        working-directory: soundshouter-vite-webapp
+        run: npm audit --audit-level=high
+        continue-on-error: true
+      - name: Build web app (embedded into the server)
+        working-directory: soundshouter-vite-webapp
+        run: npm run build
+      - uses: actions/upload-artifact@v6
+        with:
+          name: webapp-dist
+          path: soundshouter-vite-webapp/dist
+          retention-days: 7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: soundshouter
+      - name: Server tests
+        working-directory: soundshouter
+        run: cargo test --locked
+      - name: Build server for the browser tests
+        working-directory: soundshouter
+        run: cargo build --locked
+      # Browser tests against the real server; ALSA plays into its null device.
+      - name: Install Chromium
+        working-directory: soundshouter-vite-webapp
+        run: npx playwright install --with-deps chromium
+      - name: Browser tests
+        working-directory: soundshouter-vite-webapp
+        run: npm run e2e
+        env:
+          PW_CHROMIUM: ''
+
+  # Release binaries for Intel/AMD (x86_64) and ARM (aarch64, Raspberry Pi 3/4/5 with a
+  # 64 bit system). Built natively on each architecture inside a glibc 2.28 container,
+  # see ci/build-release.sh.
+  binaries:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v6
+        with:
+          name: webapp-dist
+          path: soundshouter-vite-webapp/dist
+      - name: Build in manylinux_2_28
+        run: >
+          docker run --rm -v "$PWD":/work -w /work
+          quay.io/pypa/manylinux_2_28_${{ matrix.arch }}
+          bash ci/build-release.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: soundshouter-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz*
+          if-no-files-found: error
+
+  # A tag v1.2.3 publishes the binaries as a GitHub release.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: binaries
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: soundshouter-linux-*
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
