@@ -60,7 +60,8 @@ pub async fn load_sounds(db: Db, limit: i64, skip: i64) -> Result<Vec<Sound>, di
     use crate::db::schema::sound::dsl::*;
 
     db.run(move |c| {
-        sound.limit(limit)
+        sound.order(id)
+            .limit(limit)
             .offset(skip)
             .select(Sound::as_select())
             .load(c)
@@ -71,7 +72,8 @@ pub async fn load_categories(db: Db, limit: i64, skip: i64) -> Result<Vec<Catego
     use crate::db::schema::category::dsl::*;
 
     db.run(move |c| {
-        category.limit(limit)
+        category.order(id)
+            .limit(limit)
             .offset(skip)
             .select(Category::as_select())
             .load(c)
@@ -82,7 +84,8 @@ pub async fn load_subcategories(db: Db, limit: i64, skip: i64) -> Result<Vec<Sub
     use crate::db::schema::subcategory::dsl::*;
 
     db.run(move |c| {
-        subcategory.limit(limit)
+        subcategory.order(id)
+            .limit(limit)
             .offset(skip)
             .select(SubCategory::as_select())
             .load(c)

@@ -116,6 +116,36 @@ describe('API calls', () => {
     expect(data.categories.value).toHaveLength(12)
   })
 
+  it('more than 1000 sounds are fetched page by page', async () => {
+    data.sounds.value = []
+    const page = (from, n) => Array.from({ length: n }, (_, i) => ({ id: from + i, name: `s${from + i}`, category_id: 1 }))
+    axios.get.mockReset()
+    axios.get
+      .mockResolvedValueOnce({ data: page(1, 1000) })
+      .mockResolvedValueOnce({ data: page(1001, 1000) })
+      .mockResolvedValueOnce({ data: page(2001, 5) })
+    await data.getSounds()
+    expect(axios.get.mock.calls.map(c => c[0])).toEqual([
+      '/api/v1/sounds?limit=1000',
+      '/api/v1/sounds?limit=1000&skip=1000',
+      '/api/v1/sounds?limit=1000&skip=2000',
+    ])
+    expect(data.sounds.value).toHaveLength(2005)
+    expect(data.sounds.value.at(-1).id).toBe(2005)
+    expect(data.soundsFiltered.value).toHaveLength(2005)
+  })
+
+  it('an error on a later page leaves the sound list unchanged', async () => {
+    data.sounds.value = []
+    axios.get.mockReset()
+    axios.get
+      .mockResolvedValueOnce({ data: Array.from({ length: 1000 }, (_, i) => ({ id: i + 1, name: 'x' })) })
+      .mockRejectedValueOnce(new Error('offline'))
+    await expect(data.getSounds()).resolves.toBeUndefined()
+    expect(data.sounds.value).toEqual([])
+    data.sounds.value = SOUNDS.slice()
+  })
+
   it('network errors are swallowed and leave the lists unchanged', async () => {
     axios.get.mockRejectedValue(new Error('offline'))
     await expect(data.getSounds()).resolves.toBeUndefined()

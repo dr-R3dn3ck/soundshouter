@@ -65,17 +65,27 @@ import axios from './axios';  // Import the Axios instance you configured
 //         });
 // }
 
+// The API returns at most 1000 entries per request (default 10), so lists are
+// fetched page by page until a page comes back incomplete.
+export const PAGE_SIZE = 1000
+const MAX_PAGES = 1000 // safety net against a misbehaving server
+
+export async function fetchAll(path) {
+    const all = []
+    for (let page = 0; page < MAX_PAGES; page++) {
+        const skip = page * PAGE_SIZE
+        const url = skip ? `${path}?limit=${PAGE_SIZE}&skip=${skip}` : `${path}?limit=${PAGE_SIZE}`
+        const response = await axios.get(url)
+        all.push(...response.data)
+        if (response.data.length < PAGE_SIZE) break
+    }
+    return all
+}
+
 export function getSounds() {
-    return axios.get('/api/v1/sounds?limit=1000') 
-        .then(function (response) {
-            // console.log("response data")
-            // console.log(response)
-            console.log(response.data)
-            for (var i = 0; i < response.data.length; i++) {
-                sounds.value.push(response.data[i])
-            }
-            // console.log("first sounds.value then sounds1")
-            // console.log(sounds.value)
+    return fetchAll('/api/v1/sounds')
+        .then(function (data) {
+            sounds.value.push(...data)
             filterSounds("", sounds)
         })
         .catch(function (error) {
@@ -84,9 +94,9 @@ export function getSounds() {
 }
 
 export function getCategories() {
-    return axios.get('/api/v1/categories?limit=1000') // API default would be 10
-        .then(function (response) {
-            categories.value = response.data
+    return fetchAll('/api/v1/categories')
+        .then(function (data) {
+            categories.value = data
         })
         .catch(function (error) {
             console.log(error);
@@ -94,9 +104,9 @@ export function getCategories() {
 }
 
 export function getSubcategories() {
-    return axios.get('/api/v1/subcategories?limit=1000') // API default would be 10
-        .then(function (response) {
-            subcategories.value = response.data
+    return fetchAll('/api/v1/subcategories')
+        .then(function (data) {
+            subcategories.value = data
         })
         .catch(function (error) {
             console.log(error);

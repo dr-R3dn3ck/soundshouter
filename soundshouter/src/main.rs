@@ -8,6 +8,7 @@ mod error;
 mod config;
 mod import;
 mod cli;
+mod queue;
 #[cfg(test)]
 mod test_util;
 

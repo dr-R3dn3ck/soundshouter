@@ -7,16 +7,12 @@ use rust_embed::{RustEmbed};
 #[folder = "../soundshouter-vite-webapp/dist"]
 struct Asset;
 
-use log::{debug};
 
 use rocket;
 use rocket::{get, post, routes};
 use rocket::serde::json::Json;
 use rocket::serde::{Serialize};
-use rocket::tokio::{task, time};
-
-use rumqttc::{AsyncClient, Event, MqttOptions, QoS, Outgoing};
-use std::time::Duration;
+use crate::queue::{self, QueuePublisher};
 
 use utoipa::{OpenApi};
 use utoipa_swagger_ui::SwaggerUi;
@@ -128,53 +124,18 @@ async fn subcategories(db: Db, limit: Option<u32>, skip: Option<u32>) -> Result<
     ),
     responses(
         (status = OK, description = "Put a sound into the play queue"),
-        // TODO: stimmt 503? use error.rs
         (status = 503, description = "Couldn't put the sound in queue")
     )
 )]
 #[post("/play/<id>")]
-async fn play(id: u32, config: &rocket::State<Config>) -> Result<Json<u32>, AppError> {
-
-    let mut mqttoptions = MqttOptions::new(
-        "soundshouter-api", &config.queue.ip.to_string(), config.queue.port);
-    mqttoptions.set_keep_alive(Duration::from_secs(10));
-
-    let (client, mut eventloop) = AsyncClient::new(mqttoptions, 10);
-    client.subscribe(&config.queue.topic, QoS::AtMostOnce).await.unwrap();
-
-    let topic = config.queue.topic.clone();
-    let _thr = task::spawn(async move {
-        debug!("[API] sending to queue: {}", &id);
-        let _res = client.publish(
-            topic,
-            QoS::AtLeastOnce,
-            false,
-            // vec![1, id]
-            format!("{}", id).into_bytes()
-        ).await.unwrap();
-
-        time::sleep(Duration::from_millis(100)).await;
-        debug!("{:?}", &_res);
-    });
-
-    // This is just to wait until the client has sent the message
-    while let Ok(notification) = eventloop.poll().await {
-        debug!("[API] Received = {:?}", &notification);
-        // break;
-        match notification {
-            Event::Outgoing(Outgoing::Publish(ack)) => {
-                debug!("{:?}", &ack);
-                break
-            }
-            _ => {}
-        }
-    }
-
+async fn play(id: u32, queue: &rocket::State<QueuePublisher>) -> Result<Json<u32>, AppError> {
+    queue.publish(id).await
+        .map_err(|e| AppError::QueueError(format!("could not queue sound {}: {}", id, e)))?;
     Ok(id.into())
 }
 
 use rocket::Shutdown;
-use crate::config::{init_app, Config};
+use crate::config::init_app;
 
 #[get("/shutdown")]
 fn shutdown(shutdown: Shutdown) -> &'static str {
@@ -182,11 +143,66 @@ fn shutdown(shutdown: Shutdown) -> &'static str {
     "Shutting down..."
 }
 
-use rocket::http::ContentType;
+use rocket::http::{ContentType, Header, Status};
+use rocket::request::{FromRequest, Outcome};
+use rocket::response::{self, Responder, Response};
+use rocket::Request;
 use std::borrow::Cow;
 use std::ffi::OsStr;
+use std::io::Cursor;
+
+/// Vite puts content-hashed file names under `assets/`, so these never change and
+/// may be cached forever. Everything else (index.html, ...) is revalidated via ETag.
+const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
+const CACHE_REVALIDATE: &str = "no-cache";
+
+/// Value of the `If-None-Match` request header, if any.
+struct IfNoneMatch(Option<String>);
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for IfNoneMatch {
+    type Error = std::convert::Infallible;
+
+    async fn from_request(req: &'r Request<'_>) -> Outcome<Self, Self::Error> {
+        Outcome::Success(IfNoneMatch(req.headers().get_one("If-None-Match").map(str::to_string)))
+    }
+}
+
+impl IfNoneMatch {
+    fn matches(&self, etag: &str) -> bool {
+        self.0.as_deref().is_some_and(|v| {
+            v.split(',').map(str::trim).any(|t| t == "*" || t.trim_start_matches("W/") == etag)
+        })
+    }
+}
+
+/// An embedded web app file with `Cache-Control` and `ETag` headers, or an empty
+/// `304 Not Modified` if the browser already has this version.
+struct WebAsset {
+    content_type: ContentType,
+    data: Cow<'static, [u8]>,
+    etag: String,
+    cache_control: &'static str,
+    not_modified: bool,
+}
+
+impl<'r> Responder<'r, 'static> for WebAsset {
+    fn respond_to(self, _req: &'r Request<'_>) -> response::Result<'static> {
+        let mut res = Response::build();
+        res.header(Header::new("Cache-Control", self.cache_control))
+            .header(Header::new("ETag", self.etag));
+        if self.not_modified {
+            res.status(Status::NotModified);
+        } else {
+            res.header(self.content_type)
+                .sized_body(self.data.len(), Cursor::new(self.data));
+        }
+        res.ok()
+    }
+}
+
 #[get("/<file..>")]
-fn web_app(file: PathBuf) -> Option<(ContentType, Cow<'static, [u8]>)> {
+fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
     let _file = if file.display().to_string() == "" {
         PathBuf::from("index.html".to_string())
     }
@@ -199,8 +215,17 @@ fn web_app(file: PathBuf) -> Option<(ContentType, Cow<'static, [u8]>)> {
         .and_then(OsStr::to_str)
         .and_then(ContentType::from_extension)
         .unwrap_or(ContentType::Bytes);
+    let etag = format!("\"{}\"", asset.metadata.sha256_hash().iter()
+        .take(16).map(|b| format!("{:02x}", b)).collect::<String>());
+    let cache_control = if filename.starts_with("assets/") { CACHE_IMMUTABLE } else { CACHE_REVALIDATE };
 
-    Some((content_type, asset.data))
+    Some(WebAsset {
+        content_type,
+        not_modified: if_none_match.matches(&etag),
+        data: asset.data,
+        etag,
+        cache_control,
+    })
 }
 
 #[rocket::main]
@@ -219,6 +244,7 @@ pub async fn run_api() -> Result<(), rocket::Error> {
     rocket::build()
         .attach(Db::fairing())
         .manage(conf)
+        .attach(queue::fairing())
         .mount("/api/v1", routes![
             index, sounds, categories, subcategories, play, shutdown])
         .mount("/", routes![web_app])
@@ -238,11 +264,13 @@ mod tests {
     //! Integration tests for the HTTP API. The Rocket instance is assembled like in
     //! `run_api`, but with a temporary database and without reading the user config.
     use super::*;
+    use crate::config::Config;
     use crate::test_util::{start_broker, test_config, TestDb};
     use rocket::http::Status;
     use rocket::local::blocking::Client;
     use rocket::{Build, Rocket};
     use serde_json::Value;
+    use std::time::Duration;
 
     fn rocket_for(db_uri: &str, conf: Config) -> Rocket<Build> {
         #[derive(OpenApi)]
@@ -257,6 +285,7 @@ mod tests {
         rocket::custom(figment)
             .attach(Db::fairing())
             .manage(conf)
+            .attach(queue::fairing())
             .mount("/api/v1", routes![index, sounds, categories, subcategories, play, shutdown])
             .mount("/", routes![web_app])
             .mount("/", SwaggerUi::new("/swagger-ui/<_..>").url("/api-docs/openapi.json", ApiDoc::openapi()))
@@ -319,6 +348,19 @@ mod tests {
         assert_eq!(ids(&get_json(&c, "/api/v1/sounds?skip=14")), vec![15]);
         assert_eq!(ids(&get_json(&c, "/api/v1/sounds?skip=100")), Vec::<i64>::new());
         assert_eq!(get_json(&c, "/api/v1/sounds?limit=1000").as_array().unwrap().len(), 15);
+    }
+
+    /// The web app pages with limit=1000 and skip, so more than 1000 sounds must come
+    /// back complete and in a stable (id) order.
+    #[test]
+    fn sounds_can_be_paged_beyond_1000() {
+        let db = TestDb::new();
+        db.seed(1005);
+        let c = client(&db);
+        let mut all = ids(&get_json(&c, "/api/v1/sounds?limit=1000"));
+        assert_eq!(all.len(), 1000);
+        all.extend(ids(&get_json(&c, "/api/v1/sounds?limit=1000&skip=1000")));
+        assert_eq!(all, (1..=1005).collect::<Vec<_>>());
     }
 
     #[test]
@@ -401,6 +443,48 @@ mod tests {
     }
 
     #[test]
+    fn web_app_cache_headers_and_etag() {
+        // needs a built web app in ../soundshouter-vite-webapp/dist (npm run build)
+        let db = TestDb::new();
+        let c = client(&db);
+
+        // index.html: always revalidated, answered with 304 if unchanged
+        let r = c.get("/").dispatch();
+        assert_eq!(r.headers().get_one("Cache-Control"), Some(CACHE_REVALIDATE));
+        let etag = r.headers().get_one("ETag").expect("etag").to_string();
+        assert!(etag.starts_with('"') && etag.ends_with('"'), "{}", etag);
+        let html = r.into_string().unwrap();
+
+        let r = c.get("/").header(Header::new("If-None-Match", etag.clone())).dispatch();
+        assert_eq!(r.status(), Status::NotModified);
+        assert_eq!(r.headers().get_one("ETag"), Some(etag.as_str()));
+        assert!(r.into_bytes().unwrap_or_default().is_empty());
+        let r = c.get("/").header(Header::new("If-None-Match", format!("\"other\", W/{}", etag))).dispatch();
+        assert_eq!(r.status(), Status::NotModified, "weak and listed etags match too");
+        let r = c.get("/").header(Header::new("If-None-Match", "\"stale\"")).dispatch();
+        assert_eq!(r.status(), Status::Ok);
+
+        // hashed assets: cached forever
+        let js = html.split('"').find(|p| p.starts_with("/assets/") && p.ends_with(".js")).expect("script tag");
+        let r = c.get(js.to_string()).dispatch();
+        assert_eq!(r.status(), Status::Ok);
+        assert_eq!(r.content_type(), Some(ContentType::JavaScript));
+        assert_eq!(r.headers().get_one("Cache-Control"), Some(CACHE_IMMUTABLE));
+
+        // API responses are not affected
+        assert!(c.get("/api/v1/sounds").dispatch().headers().get_one("Cache-Control").is_none());
+    }
+
+    #[test]
+    fn play_without_reachable_queue_returns_503() {
+        let db = TestDb::new();
+        let c = client(&db); // MQTT port 1: nothing listens there
+        let started = std::time::Instant::now();
+        assert_eq!(c.post("/api/v1/play/1").dispatch().status(), Status::ServiceUnavailable);
+        assert!(started.elapsed() < Duration::from_secs(5), "request must not hang");
+    }
+
+    #[test]
     fn openapi_document_lists_all_endpoints() {
         let db = TestDb::new();
         let c = client(&db);
@@ -456,6 +540,15 @@ mod tests {
         let (t, payload) = msg_rx.recv_timeout(Duration::from_secs(5)).expect("message on queue");
         assert_eq!(t, topic);
         assert_eq!(payload, "42");
+
+        // further plays reuse the persistent connection and all arrive in order
+        for id in 1..=20u32 {
+            assert_eq!(c.post(format!("/api/v1/play/{}", id)).dispatch().status(), Status::Ok);
+        }
+        for id in 1..=20u32 {
+            let (_, payload) = msg_rx.recv_timeout(Duration::from_secs(5)).expect("message on queue");
+            assert_eq!(payload, id.to_string());
+        }
     }
 
     #[test]

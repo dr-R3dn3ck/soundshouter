@@ -6,8 +6,10 @@ edition = "2021"
 [dependencies]
 rocket = { version = "0.5.1", features = ["json"]}
 rocket_sync_db_pools = { version = "0.2.0", features = ["diesel_sqlite_pool"] }
-rumqttd = "0.20.0"
-rumqttc = "0.25.1"
+# TLS is not used (plain MQTT on the configured address); the default rustls features
+# pull in aws-lc-sys/ring, which cost ~15 s clean build time and ~6.5 MB binary size.
+rumqttd = { version = "0.20.0", default-features = false }
+rumqttc = { version = "0.25.1", default-features = false }
 config = "0.15.19"
 rodio = "0.23.0"
 tokio = "1.49.0"
