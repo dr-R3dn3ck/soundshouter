@@ -19,7 +19,7 @@ utoipa = { version = "6.0.0" } #, features = ["rocket_extras"]} #, features = ["
 utoipa-swagger-ui = { version = "10.0.2", features = ["rocket"] }
 directories = "6.0.0"
 clap = "4.5.54"
-toml = "0.9.8"
+toml = "1.2.3"
 diesel_migrations = "2.3.1"
 # wird von der api verwendet
 serde_json = "1.0.148"
