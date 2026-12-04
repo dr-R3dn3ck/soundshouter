@@ -33,22 +33,31 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <nav class="bg-white border-gray-200 dark:bg-gray-900">
-    <div class="max-w-(--breakpoint-xl) flex flex-wrap items-center justify-between mx-auto p-8">
-      <a href="#" class="flex items-center space-x-3 rtl:space-x-reverse">
-        <!-- Dynamic image slideshow -->
+  <div class="ml-ticker h-8 box-border hidden md:flex items-center" aria-hidden="true">
+    <div class="ml-ticker__track">
+      <span>+++ LAUTSPRECHER AN, RECHNER AN +++</span><span>SHOUT VERANTWORTUNGSVOLL +++</span><span>ping lan.party: ttl=1337 +++</span>
+      <span>+++ LAUTSPRECHER AN, RECHNER AN +++</span><span>SHOUT VERANTWORTUNGSVOLL +++</span><span>ping lan.party: ttl=1337 +++</span>
+    </div>
+  </div>
+  <nav class="bg-void border-b-2 border-line">
+    <div class="max-w-[1280px] min-h-[62px] md:min-h-28 flex flex-wrap items-center justify-between gap-y-2 mx-auto px-3 md:px-8 py-2 md:py-3">
+      <a href="#" class="flex items-center gap-3 md:gap-4 no-underline min-w-0">
+        <!-- Dynamic image slideshow: line art on a paper disc -->
         <img
           :src="images[currentImageIndex]"
-          class="h-20 rounded-full bg-white transition-opacity duration-500"
+          class="h-10 w-10 md:h-16 md:w-16 shrink-0 rounded-full bg-paper p-0.5 md:p-1 shadow-[3px_3px_0_var(--color-magenta-hot)] md:shadow-[4px_4px_0_var(--color-magenta-hot)] transition-opacity duration-500"
           alt="Soundshouter Icon"
         />
-        <span class="self-center text-2xl font-semibold whitespace-nowrap dark:text-white">Soundshouter</span>
+        <span class="flex flex-col gap-1">
+          <span class="ml-logo whitespace-nowrap text-[19px] md:text-[26px]">Sound<b>shout</b>er<i>.</i></span>
+          <span class="hidden md:block font-mono text-xs text-ink-muted">// soundboard für die LAN</span>
+        </span>
       </a>
 
-      <div class="flex md:order-2">
+      <div class="flex items-center gap-2 md:order-2">
         <button type="button" data-collapse-toggle="navbar-search" aria-controls="navbar-search"
           aria-expanded="false"
-          class="md:hidden text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-hidden focus:ring-4 focus:ring-gray-200 dark:focus:ring-gray-700 rounded-lg text-sm p-2.5 me-1">
+          class="md:hidden inline-flex items-center justify-center w-11 h-11 shrink-0 rounded-sm border-2 border-line-strong text-ink hover:border-cyan">
           <svg class="w-5 h-5" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none"
             viewBox="0 0 20 20">
             <path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -57,10 +66,9 @@ onUnmounted(() => {
           <span class="sr-only">Search</span>
         </button>
 
-        <div class="relative hidden md:block">
+        <div class="relative hidden md:block w-72">
           <div class="absolute inset-y-0 inset-s-0 flex items-center ps-3 pointer-events-none">
-            <svg class="w-4 h-4 text-gray-500 dark:text-gray-400" aria-hidden="true"
-              xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 20 20">
+            <svg class="w-4 h-4 text-cyan" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 20 20">
               <path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                 d="m19 19-4-4m0-7A7 7 0 1 1 1 8a7 7 0 0 1 14 0Z" />
             </svg>
@@ -69,15 +77,15 @@ onUnmounted(() => {
           <input
             type="text"
             id="search-navbar"
-            class="block w-full p-2 ps-10 text-sm text-gray-900 border border-gray-300 rounded-lg bg-gray-50 focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
-            placeholder="Search..."
+            class="block w-full h-12 ps-10 pe-3 font-sans text-[15px] text-ink bg-panel border-2 border-line rounded-md transition-colors hover:border-line-strong focus:border-cyan focus:outline-none"
+            placeholder="Sound suchen …"
             v-model="filter"
             @input="$emit('typeEvent', filter)"
           />
         </div>
 
         <button data-collapse-toggle="navbar-search" type="button"
-          class="inline-flex items-center p-2 w-10 h-10 justify-center text-sm text-gray-500 rounded-lg md:hidden hover:bg-gray-100 focus:outline-hidden focus:ring-2 focus:ring-gray-200 dark:text-gray-400 dark:hover:bg-gray-700 dark:focus:ring-gray-600"
+          class="md:hidden inline-flex items-center justify-center w-11 h-11 shrink-0 rounded-sm border-2 border-line-strong text-ink hover:border-cyan"
           aria-controls="navbar-search" aria-expanded="false">
           <span class="sr-only">Open main menu</span>
           <svg class="w-5 h-5" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none"
@@ -89,10 +97,9 @@ onUnmounted(() => {
       </div>
 
       <div class="items-center justify-between hidden w-full md:flex md:w-auto md:order-1" id="navbar-search">
-        <div class="relative mt-3 md:hidden">
+        <div class="relative md:hidden">
           <div class="absolute inset-y-0 inset-s-0 flex items-center ps-3 pointer-events-none">
-            <svg class="w-4 h-4 text-gray-500 dark:text-gray-400" aria-hidden="true"
-              xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 20 20">
+            <svg class="w-4 h-4 text-cyan" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 20 20">
               <path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                 d="m19 19-4-4m0-7A7 7 0 1 1 1 8a7 7 0 0 1 14 0Z" />
             </svg>
@@ -100,18 +107,18 @@ onUnmounted(() => {
           <input
             type="text"
             id="search-navbar"
-            class="block w-full p-2 ps-10 text-sm text-gray-900 border border-gray-300 rounded-lg bg-gray-50 focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
-            placeholder="Search..."
+            class="block w-full h-12 ps-10 pe-3 font-sans text-[15px] text-ink bg-panel border-2 border-line rounded-md transition-colors hover:border-line-strong focus:border-cyan focus:outline-none"
+            placeholder="Sound suchen …"
             v-model="filter"
             @input="$emit('typeEvent', filter)"
           />
         </div>
 
         <ul
-          class="flex flex-col p-4 md:p-0 mt-4 font-medium border border-gray-100 rounded-lg bg-gray-50 md:space-x-8 rtl:space-x-reverse md:flex-row md:mt-0 md:border-0 md:bg-white dark:bg-gray-800 md:dark:bg-gray-900 dark:border-gray-700">
+          class="flex flex-col gap-1 p-1 md:p-0 mt-2 md:mt-0 font-medium bg-panel border-2 border-line rounded-md md:flex-row md:bg-transparent md:border-0">
           <li>
             <a href="#"
-              class="block py-2 px-3 text-white bg-blue-700 rounded-sm md:bg-transparent md:text-blue-700 md:p-0 md:dark:text-blue-500"
+              class="block px-3 py-2 rounded-sm text-[15px] text-magenta no-underline hover:bg-magenta hover:text-on-accent"
               aria-current="page">Shouter</a>
           </li>
         </ul>

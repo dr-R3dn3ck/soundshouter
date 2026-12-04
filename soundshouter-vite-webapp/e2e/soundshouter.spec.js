@@ -5,7 +5,8 @@ import { ALL_NAMES, ALL_CATEGORIES, TOPIC } from './fixtures.js'
 const rows = page => page.locator('tbody tr')
 const rowNames = page => page.locator('tbody tr th')
 const sidebar = page => page.locator('aside#logo-sidebar li')
-const footerSubcats = page => page.locator('footer li')
+const sidebarNames = page => page.locator('aside#logo-sidebar li button > span:last-child')
+const footerSubcats = page => page.locator('footer ul[aria-label="Unterkategorien"] li')
 const search = page => page.locator('input:visible').first()
 
 async function soundId(request, name) {
@@ -32,7 +33,7 @@ test('page loads and shows all imported sounds', async ({ page }) => {
   await expect(page.getByText('Soundshouter').first()).toBeVisible()
   // import order depends on the file system, so compare sorted
   await expect.poll(() => sorted(rowNames(page))).toEqual([...ALL_NAMES].sort())
-  await expect.poll(() => sorted(sidebar(page))).toEqual([...ALL_CATEGORIES].sort()) // 12 > API default of 10
+  await expect.poll(() => sorted(sidebarNames(page))).toEqual([...ALL_CATEGORIES].sort()) // 12 > API default of 10
 
   const vader = rows(page).filter({ hasText: 'vader' })
   await expect(vader.locator('td').nth(1)).toHaveText('1') // duration in seconds
@@ -109,6 +110,41 @@ test('mobile: menu button (flowbite collapse) reveals the search', async ({ page
   await expect(mobileSearch).toBeVisible()
   await mobileSearch.fill('coin')
   await expect(rowNames(page)).toHaveText(['coin'])
+})
+
+test('mobile: category chips filter the list and SHOUT is reachable', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  await expect(page.locator('aside#logo-sidebar')).toBeHidden()
+  const chips = page.getByRole('list', { name: 'Kategorien' }).getByRole('button')
+  await expect(chips).toHaveCount(ALL_CATEGORIES.length)
+  const games = page.getByRole('list', { name: 'Kategorien' }).getByRole('button', { name: 'Games', exact: true })
+  // the icon bar sits in the sticky footer and scrolls sideways when there are many categories
+  await expect(page.getByRole('list', { name: 'Kategorien' }).getByRole('button').first()).toBeInViewport()
+  await games.click()
+  await expect.poll(() => sorted(rowNames(page))).toEqual(['coin', 'shotgun'])
+  await expect(games).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('main .ml-label')).toHaveText('02 // SOUNDS // GAMES')
+  const shout = rows(page).filter({ hasText: 'coin' }).getByRole('button', { name: /SHOUT/ })
+  await expect(shout).toBeInViewport()
+  const box = await shout.boundingBox()
+  expect(box.height).toBeGreaterThanOrEqual(44) // touch target
+  // no horizontal page scroll
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
+})
+
+test('desktop: collapsed sidebar is an icon rail that still filters', async ({ page }) => {
+  await page.getByRole('button', { name: 'Kategorien einklappen' }).click()
+  const rail = page.locator('aside#logo-sidebar')
+  await expect(rail).toHaveClass(/w-16/)
+  const movies = rail.getByRole('button', { name: 'Movies', exact: true })
+  await expect(movies).toHaveAttribute('title', 'Movies')
+  const box = await movies.boundingBox()
+  expect(box.height).toBeGreaterThanOrEqual(44)
+  await movies.click()
+  await expect.poll(() => sorted(rowNames(page))).toEqual(['intro', 'vader', 'yoda'])
+  await expect(movies).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: 'Kategorien ausklappen' }).click()
+  await expect(rail).toHaveClass(/w-64/)
 })
 
 test('embedded API docs are reachable', async ({ page }) => {

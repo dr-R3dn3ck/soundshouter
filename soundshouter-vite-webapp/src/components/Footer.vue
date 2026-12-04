@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, defineProps, defineEmits } from 'vue'
+import { onMounted } from 'vue'
 import { initFlowbite } from 'flowbite'
 import SubCatElement from './SubCatElement.vue';
 
@@ -10,21 +10,15 @@ onMounted(() => {
 defineProps({
     subCatProps: Object
 })
-
-
-function redirectEmit(id, event){
-    $emit('clickSubCatEventSub', id, event)
-}
 </script>
 
 <template>
-
-    <div class="w-full mx-auto max-w-(--breakpoint-xl) p-8 md:flex md:items-center md:justify-between">
-        <span class="text-sm text-gray-500 sm:text-center dark:text-gray-400"><a
-                class="hover:underline">Soundshouter WebUI</a>. Crafted for LANs <br> by Max
+    <div class="w-full max-w-[1280px] mx-auto px-3 md:px-8 py-2 md:py-5 flex flex-col gap-2 md:gap-3 empty:hidden md:flex-row md:items-center md:justify-between">
+        <span class="font-mono text-xs text-ink-muted max-md:hidden">
+            // Soundshouter WebUI. Crafted for LANs by Max
         </span>
-        <ul class="flex flex-wrap items-center mt-3 text-sm font-medium text-gray-500 dark:text-gray-400 sm:mt-0">
-            <SubCatElement v-for="sub in subCatProps" :id="sub.id" :subcat="sub.name">
+        <ul v-if="subCatProps && subCatProps.length" class="flex flex-wrap items-center gap-2" aria-label="Unterkategorien">
+            <SubCatElement v-for="sub in subCatProps" :key="sub.id" :id="sub.id" :subcat="sub.name">
             </SubCatElement>
         </ul>
     </div>

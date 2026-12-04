@@ -28,6 +28,27 @@ describe('SoundElement', () => {
   })
 })
 
+describe('SoundElement design details', () => {
+  const props = { id: 5, name: 'vader', duration: 2.5, play_count: 7, category_id: 1 }
+
+  it('shows the category name as tag when known, else the id', () => {
+    expect(mount(SoundElement, { props: { ...props, category: 'Movies' } }).find('.ml-tag').text()).toBe('Movies')
+    expect(mount(SoundElement, { props }).find('.ml-tag').text()).toBe('1')
+  })
+
+  it('shows short reward feedback after SHOUT', async () => {
+    vi.useFakeTimers()
+    const w = mount(SoundElement, { props })
+    expect(w.find('[role=status]').text()).toBe('')
+    await w.find('button').trigger('click')
+    expect(w.find('[role=status]').text()).toBe('+1 GESHOUTET')
+    vi.advanceTimersByTime(1500)
+    await w.vm.$nextTick()
+    expect(w.find('[role=status]').text()).toBe('')
+    vi.useRealTimers()
+  })
+})
+
 describe('SoundTable', () => {
   it('renders the header and the slot content', () => {
     const w = mount(SoundTable, {
@@ -40,34 +61,53 @@ describe('SoundTable', () => {
   })
 
   it('leaves room for the sidebar only when it is open', () => {
-    expect(mount(SoundTable, { props: { barState: true } }).classes()).toContain('ml-64')
-    expect(mount(SoundTable, { props: { barState: false } }).classes()).not.toContain('ml-64')
+    expect(mount(SoundTable, { props: { barState: true } }).classes()).toContain('lg:ml-64')
+    expect(mount(SoundTable, { props: { barState: false } }).classes()).toContain('lg:ml-16')
   })
 })
 
 describe('SideBar', () => {
-  it('shows or hides the sidebar based on barState', () => {
+  it('is an icon rail when collapsed', () => {
     const open = mount(SideBar, { props: { barState: true } })
-    expect(open.find('aside').classes()).toContain('translate-x-0')
-    const closed = mount(SideBar, { props: { barState: false } })
-    expect(closed.find('aside').classes()).toContain('-translate-x-full')
-    expect(closed.find('aside').classes()).not.toContain('translate-x-0')
+    expect(open.find('aside').classes()).toContain('w-64')
+    expect(open.text()).toContain('01 // KATEGORIEN')
+    const rail = mount(SideBar, { props: { barState: false } })
+    expect(rail.find('aside').classes()).toContain('w-16')
+    expect(rail.text()).not.toContain('KATEGORIEN')
   })
 
   it('toggle button emits switchSideBarState and the slot is rendered', async () => {
     const w = mount(SideBar, { props: { barState: true }, slots: { element: '<li class="cat">A</li>' } })
     expect(w.find('li.cat').exists()).toBe(true)
+    expect(w.find('button').attributes('aria-label')).toBe('Kategorien einklappen')
     await w.find('button').trigger('click')
     expect(w.emitted('switchSideBarState')).toHaveLength(1)
   })
 })
 
 describe('SideBarElement', () => {
-  it('shows the category name and emits its id on click', async () => {
+  it('shows icon and name and emits its id on click', async () => {
     const w = mount(SideBarElement, { props: { id: 3, name: 'Movies' } })
     expect(w.text()).toContain('Movies')
-    await w.find('li').trigger('click')
+    expect(w.find('svg').attributes('data-icon')).toBe('film')
+    await w.find('button').trigger('click')
     expect(w.emitted('clickCatEvent')[0][0]).toBe(3)
+  })
+
+  it('marks the active category with aria-pressed', () => {
+    const active = mount(SideBarElement, { props: { id: 3, name: 'Movies', active: true } })
+    expect(active.find('button').attributes('aria-pressed')).toBe('true')
+    expect(active.find('button').classes()).toContain('bg-magenta')
+    const inactive = mount(SideBarElement, { props: { id: 3, name: 'Movies' } })
+    expect(inactive.find('button').attributes('aria-pressed')).toBe('false')
+  })
+
+  it('compact (rail): icon only, name as aria-label and tooltip', () => {
+    const w = mount(SideBarElement, { props: { id: 3, name: 'Movies', compact: true } })
+    const b = w.find('button')
+    expect(b.attributes('aria-label')).toBe('Movies')
+    expect(b.attributes('title')).toBe('Movies')
+    expect(w.find('span.sr-only').text()).toBe('Movies')
   })
 })
 

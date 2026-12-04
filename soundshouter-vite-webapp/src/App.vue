@@ -57,6 +57,8 @@ import SoundElement from './components/SoundElement.vue'
 import SideBar from './components/SideBar.vue'
 import SideBarElement from './components/SideBarElement.vue'
 import Footer from './components/Footer.vue'
+import CategoryIcon from './components/CategoryIcon.vue'
+import { computed } from 'vue'
 
 import {
   categories,
@@ -100,17 +102,25 @@ function activateOnEvent(id, event) {
 provide('parentFn', activateOnEvent)
 </script> -->
 <template>
-  <div>
-    <header class="sticky top-0 z-20">
-      <NavBar @type-Event="filterSounds" />
+  <div class="min-h-screen bg-void text-ink">
+    <header class="sticky top-0 z-30">
+      <NavBar @type-Event="onSearch" />
     </header>
 
-    <main class="dark:bg-gray-800">
+    <main>
       <SoundTable :barState="sideBarState">
+        <template #heading>
+          <p class="ml-label max-md:text-xs">02 // SOUNDS<span v-if="selectedCategoryName"> // {{ selectedCategoryName.toUpperCase() }}</span></p>
+          <h1 class="ml-display text-[20px] sm:text-[28px] md:text-[40px] mt-1 md:mt-2">
+            Such dir was zum <span class="ml-glitch inline-block text-magenta">Shouten</span> aus.
+          </h1>
+        </template>
         <template #soundelements>
-          <div v-if="loadingSounds" class="text-center p-8">
-            <span class="text-white">Loading sounds...</span>
-          </div>
+          <tr v-if="loadingSounds">
+            <td colspan="5" class="px-6 py-8 font-mono text-sm text-ink-muted">
+              &gt; lade sounds <span class="ml-cursor"></span>
+            </td>
+          </tr>
           <SoundElement
             v-else
             v-for="sound in soundsFiltered"
@@ -120,7 +130,7 @@ provide('parentFn', activateOnEvent)
             :duration="sound.duration"
             :play_count="sound.play_count"
             :category_id="sound.category_id"
-            :caterory="sound.category"
+            :category="categoryName(sound.category_id)"
             :subcategory_id="sound.subcategory_id"
             @emit-shout-event="shoutNow"
           />
@@ -133,26 +143,40 @@ provide('parentFn', activateOnEvent)
       @switch-side-bar-state="changeSideBarState"
     >
       <template #element>
-        <div v-if="loadingCategories" class="text-center p-4">
-          <span class="text-white">Loading categories...</span>
-        </div>
+        <li v-if="loadingCategories" class="px-3 py-2 font-mono text-sm text-ink-muted">
+          &gt; lade kategorien <span class="ml-cursor"></span>
+        </li>
         <SideBarElement
           v-else
           v-for="category in categories"
           :key="category.id"
           :name="category.name"
           :id="category.id"
-          @click-cat-event="filterSubCategories"
+          :active="category.id === selectedCategory"
+          :compact="!sideBarState"
+          @click-cat-event="onCategory"
         />
       </template>
     </SideBar>
 
     <footer
-      class="p-4 bg-gray-800 shadow-sm dark:bg-gray-800 sticky bottom-0 z-20"
-      :class="{ 'ml-64': sideBarState }"
+      class="bg-panel border-t-2 border-line sticky bottom-0 z-20"
+      :class="sideBarState ? 'lg:ml-64' : 'lg:ml-16'"
     >
-      <div v-if="loadingSubcategories" class="text-center">
-        <span class="text-white">Loading subcategories...</span>
+      <!-- phones/tablets: categories as an icon bar, always reachable at the bottom -->
+      <ul v-if="!loadingCategories && categories.length" class="lg:hidden flex gap-1 overflow-x-auto px-2 pt-2" aria-label="Kategorien">
+        <li v-for="category in categories" :key="category.id" class="shrink-0">
+          <button type="button" @click="onCategory(category.id, $event)"
+            :aria-label="category.name" :title="category.name"
+            :aria-pressed="category.id === selectedCategory ? 'true' : 'false'"
+            class="inline-flex items-center justify-center size-11 rounded-sm border-2 transition-colors"
+            :class="category.id === selectedCategory ? 'bg-magenta text-on-accent border-magenta' : 'text-ink border-transparent hover:border-cyan'">
+            <CategoryIcon :name="category.name" />
+          </button>
+        </li>
+      </ul>
+      <div v-if="loadingSubcategories" class="px-8 py-6 font-mono text-sm text-ink-muted">
+        &gt; lade unterkategorien <span class="ml-cursor"></span>
       </div>
       <Footer v-else :subCatProps="subcategoriesFiltered" />
     </footer>
@@ -169,6 +193,8 @@ import SoundElement from './components/SoundElement.vue'
 import SideBar from './components/SideBar.vue'
 import SideBarElement from './components/SideBarElement.vue'
 import Footer from './components/Footer.vue'
+import CategoryIcon from './components/CategoryIcon.vue'
+import { computed } from 'vue'
 
 import {
   categories,
@@ -185,6 +211,26 @@ import {
 
 // Local reactive sidebar state
 const sideBarState = ref(true)
+
+// Currently selected category (highlighted in the sidebar)
+const selectedCategory = ref(null)
+
+function onCategory(id, event) {
+  selectedCategory.value = id
+  filterSubCategories(id, event)
+}
+
+function onSearch(filter) {
+  selectedCategory.value = null
+  filterSounds(filter)
+}
+
+const selectedCategoryName = computed(() => categoryName(selectedCategory.value))
+
+function categoryName(id) {
+  const category = categories.value.find(c => c.id === id)
+  return category ? category.name : undefined
+}
 
 // Loading states
 const loadingSounds = ref(true)

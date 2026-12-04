@@ -33,18 +33,30 @@ describe('App (with mocked API)', () => {
     const rowNames = () => w.findAll('tbody tr th').map(t => t.text())
     expect(rowNames()).toEqual(['vader', 'shotgun'])
     expect(w.findAll('aside li').map(l => l.text())).toEqual(['Movies', 'Games'])
+    expect(w.findAll('aside li svg').map(s => s.attributes('data-icon'))).toEqual(['film', 'game'])
 
     // search
     await w.find('input').setValue('shot')
     expect(rowNames()).toEqual(['shotgun'])
 
     // category click -> sounds of category + its subcategories in the footer
-    await w.findAll('aside li')[0].trigger('click')
+    await w.findAll('aside li button')[0].trigger('click')
     expect(rowNames()).toEqual(['vader'])
-    expect(w.findAll('footer li').map(l => l.text())).toEqual(['StarWars'])
+    expect(w.find('main .ml-label').text()).toBe('02 // SOUNDS // MOVIES')
+    expect(w.findAll('footer ul[aria-label=Unterkategorien] li').map(l => l.text())).toEqual(['StarWars'])
+    expect(w.findAll('aside button[aria-pressed=true]').map(a => a.text())).toEqual(['Movies'])
+    expect(w.find('tbody .ml-tag').text()).toBe('Movies') // category name instead of id
+
+    // category icon bar (phones/tablets) filters the same way and shows the active one
+    const chips = w.findAll('footer ul[aria-label=Kategorien] button')
+    expect(chips.map(c => c.attributes('aria-label'))).toEqual(['Movies', 'Games'])
+    await chips[1].trigger('click')
+    expect(rowNames()).toEqual(['shotgun'])
+    expect(chips[1].attributes('aria-pressed')).toBe('true')
+    await w.findAll('aside li button')[0].trigger('click')
 
     // subcategory click
-    await w.find('footer li').trigger('click')
+    await w.find('footer ul[aria-label=Unterkategorien] li').trigger('click')
     expect(rowNames()).toEqual(['vader'])
 
     // shout

@@ -1,51 +1,260 @@
 @import 'tailwindcss';
 
-/* flowbite's JS (collapse menu etc.) toggles utility classes, so scan it as well.
-   The flowbite CSS plugin/theme is intentionally not loaded: it was never active
-   with Tailwind 3 either (typo `pplugins` in the old tailwind.config.js), and
-   loading it would change the look of the page. */
+/* flowbite's JS (collapse menu) toggles utility classes, so scan it as well.
+   The flowbite CSS plugin/theme is intentionally not loaded. */
 @source '../node_modules/flowbite/dist/flowbite.js';
 
-/*
-  The default border color has changed to `currentcolor` in Tailwind CSS v4,
-  so we've added these compatibility styles to make sure everything still
-  looks the same as it did with Tailwind CSS v3.
+/* ------------------------------------------------------------------------
+   megalaessig "Neon & Papier" design system: tokens (values from tokens.json)
+   Available as Tailwind utilities (bg-void, text-ink, border-line, font-mono …)
+   and as CSS variables (var(--color-magenta) …).
+   ------------------------------------------------------------------------ */
+@theme {
+  --color-void: #0D0B10;        /* page background */
+  --color-panel: #17131C;       /* cards, table, sidebar, footer */
+  --color-line: #2A2331;        /* hairlines, borders */
+  --color-line-strong: #3A3144; /* ghost button border */
+  --color-ink: #F7F2FA;         /* main text */
+  --color-ink-soft: #CFC6D8;    /* body text, leads */
+  --color-ink-muted: #A99FB4;   /* meta, hints, mono comments (>= 7:1) */
+  --color-magenta: #FF48E4;     /* primary: SHOUT, one word per headline */
+  --color-magenta-hot: #DC0FCB; /* shadows under paper, never text on void */
+  --color-cyan: #0AE9D2;        /* links, mono labels, focus, button hover shadow */
+  --color-malz: #C6FF3D;        /* rewards only (feedback after SHOUT) */
+  --color-mint: #1AC29A;        /* logo figures only */
+  --color-paper: #F3ECDF;       /* analog elements */
+  --color-paper-ink: #1A1420;   /* text on paper */
+  --color-on-accent: #0D0B10;   /* text on magenta / cyan / malz */
+  --color-tint-cyan: rgba(10, 233, 210, 0.12);
+  --color-tint-magenta: rgba(255, 72, 228, 0.14);
+  --color-tint-malz: rgba(198, 255, 61, 0.12);
 
-  If we ever want to remove these styles, we need to add an explicit border
-  color utility to any element that depends on these defaults.
-*/
+  --font-display: 'Unbounded', 'Arial Black', sans-serif;
+  --font-sans: 'Space Grotesk', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+  --radius-xs: 6px;      /* tags */
+  --radius-sm: 10px;     /* small buttons */
+  --radius-md: 12px;     /* buttons, inputs */
+  --radius-lg: 20px;     /* cards */
+  --radius-xl: 28px;
+  --radius-paper: 4px;
+  --radius-pill: 999px;
+
+  --shadow-hard-magenta: 8px 8px 0 #FF48E4;
+  --shadow-hard-cyan: 6px 6px 0 #0AE9D2;
+  --shadow-hard-hot: 10px 10px 0 #DC0FCB;
+  --shadow-glow: 0 0 60px rgba(255, 72, 228, 0.25);
+}
+
 @layer base {
+  /* default border color: line instead of currentColor */
   *,
   ::after,
   ::before,
   ::backdrop,
   ::file-selector-button {
-    border-color: var(--color-gray-200, currentcolor);
+    border-color: var(--color-line);
   }
-}
 
-/* More Tailwind 3 compatibility (see the v4 upgrade guide): */
-@layer base {
-  /* v4 preflight also resets the browser's default 1px table cell padding */
+  html {
+    background: var(--color-void);
+  }
+
+  body {
+    min-width: 360px;
+    background: var(--color-void);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+  }
+
+  ::selection {
+    background: var(--color-magenta);
+    color: var(--color-on-accent);
+  }
+
   td,
   th {
     padding: 1px;
   }
 
-  /* v4 uses the default cursor for buttons */
   button:not(:disabled),
   [role='button']:not(:disabled) {
     cursor: pointer;
   }
 
-  /* v4 placeholders use the current text color at 50% opacity */
-  input::placeholder,
-  textarea::placeholder {
-    color: var(--color-gray-400);
+  input::placeholder {
+    color: var(--color-ink-muted);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-cyan);
+    outline-offset: 3px;
   }
 }
 
-/* Custom global styles */
-body {
-    min-width: 360px;
+/* ------------------------------------------------------------------------
+   Components (from the design system's bundle.css, prefix ml-)
+   ------------------------------------------------------------------------ */
+@layer components {
+  /* Button: hard edge, jumps up-left with a cyan shadow on hover */
+  .ml-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font: 700 17px/1 var(--font-sans);
+    padding: 16px 26px;
+    border-radius: var(--radius-md);
+    border: 2px solid var(--color-on-accent);
+    text-decoration: none;
+    transition: transform 0.12s, box-shadow 0.12s;
+    min-height: 48px;
+    box-sizing: border-box;
   }
+  .ml-btn:hover {
+    transform: translate(-2px, -2px);
+    box-shadow: var(--shadow-hard-cyan);
+  }
+  .ml-btn:active {
+    transform: translate(2px, 2px);
+    box-shadow: none;
+  }
+  .ml-btn--primary {
+    background: var(--color-magenta);
+    color: var(--color-on-accent);
+  }
+  .ml-btn--ghost {
+    background: transparent;
+    color: var(--color-ink);
+    border-color: var(--color-line-strong);
+    font-weight: 500;
+  }
+  .ml-btn--ghost:hover {
+    border-color: var(--color-cyan);
+  }
+  /* compact variant for table rows and the navigation */
+  .ml-btn--sm {
+    font-size: 15px;
+    padding: 10px 16px;
+    border-radius: var(--radius-sm);
+  }
+
+  /* Tag: mono, uppercase, for categories and meta data */
+  .ml-tag {
+    display: inline-block;
+    font: 700 12px/1.2 var(--font-mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    padding: 6px 10px;
+    border-radius: var(--radius-xs);
+  }
+  .ml-tag--cyan {
+    background: var(--color-tint-cyan);
+    color: var(--color-cyan);
+  }
+  .ml-tag--magenta {
+    background: var(--color-tint-magenta);
+    color: var(--color-magenta);
+  }
+  .ml-tag--malz {
+    background: var(--color-tint-malz);
+    color: var(--color-malz);
+  }
+
+  /* Section label: "01 // SOUNDS" */
+  .ml-label {
+    font: 400 14px/1.4 var(--font-mono);
+    color: var(--color-cyan);
+  }
+
+  .ml-display {
+    font-family: var(--font-display);
+    font-weight: 900;
+    letter-spacing: -0.03em;
+    line-height: 1.02;
+  }
+
+  /* Word mark: Unbounded 900, parts in magenta / cyan */
+  .ml-logo {
+    font: 900 22px/1 var(--font-display);
+    letter-spacing: -0.02em;
+    color: var(--color-ink);
+  }
+  .ml-logo b {
+    color: var(--color-magenta);
+    font-weight: 900;
+  }
+  .ml-logo i {
+    color: var(--color-cyan);
+    font-style: normal;
+  }
+
+  /* Blinking cursor */
+  .ml-cursor {
+    display: inline-block;
+    width: 10px;
+    height: 18px;
+    background: currentColor;
+    vertical-align: middle;
+    animation: ml-blink 1s steps(1) infinite;
+  }
+
+  /* Ticker at the very top */
+  .ml-ticker {
+    background: var(--color-magenta);
+    color: var(--color-on-accent);
+    font: 700 13px/1 var(--font-mono);
+    letter-spacing: 0.04em;
+    padding: 9px 0;
+    overflow: hidden;
+    border-bottom: 2px solid var(--color-on-accent);
+  }
+  .ml-ticker__track {
+    display: flex;
+    gap: 48px;
+    white-space: nowrap;
+    width: max-content;
+    animation: ml-marquee 38s linear infinite;
+  }
+
+  /* Short glitch when hovering the highlighted headline word */
+  .ml-glitch:hover {
+    animation: ml-glitch 0.3s steps(2) 1;
+  }
+
+  /* Reward feedback (malz), e.g. after SHOUT */
+  .ml-reward {
+    font: 700 12px/1.2 var(--font-mono);
+    letter-spacing: 0.04em;
+    color: var(--color-malz);
+  }
+}
+
+@keyframes ml-blink {
+  50% {
+    opacity: 0;
+  }
+}
+@keyframes ml-marquee {
+  to {
+    transform: translateX(-50%);
+  }
+}
+@keyframes ml-glitch {
+  33% {
+    transform: translate(-2px, 1px);
+    text-shadow: 2px 0 var(--color-cyan);
+  }
+  66% {
+    transform: translate(2px, -1px);
+    text-shadow: -2px 0 var(--color-magenta-hot);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ml-ticker__track,
+  .ml-cursor,
+  .ml-glitch:hover {
+    animation: none;
+  }
+}
