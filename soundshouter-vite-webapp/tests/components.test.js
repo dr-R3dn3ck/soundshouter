@@ -109,3 +109,10 @@ describe('NavBar', () => {
     vi.useRealTimers()
   })
 })
+
+describe('test tooling', () => {
+  it('wrapper.html() pretty-prints (js-beautify with overridden glob/minimatch)', () => {
+    const w = mount(SoundTable, { props: { barState: false } })
+    expect(w.html()).toMatch(/<table[^>]*>\n\s+<!-- Sticky Header -->\n\s+<thead/)
+  })
+})
