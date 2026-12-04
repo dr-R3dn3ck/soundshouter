@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import mqtt from 'mqtt'
-import { ALL_NAMES, TOPIC } from './fixtures.js'
+import { ALL_NAMES, ALL_CATEGORIES, TOPIC } from './fixtures.js'
 
 const rows = page => page.locator('tbody tr')
 const rowNames = page => page.locator('tbody tr th')
@@ -32,7 +32,7 @@ test('page loads and shows all imported sounds', async ({ page }) => {
   await expect(page.getByText('Soundshouter').first()).toBeVisible()
   // import order depends on the file system, so compare sorted
   await expect.poll(() => sorted(rowNames(page))).toEqual([...ALL_NAMES].sort())
-  await expect.poll(() => sorted(sidebar(page))).toEqual(['Games', 'Movies'])
+  await expect.poll(() => sorted(sidebar(page))).toEqual([...ALL_CATEGORIES].sort()) // 12 > API default of 10
 
   const vader = rows(page).filter({ hasText: 'vader' })
   await expect(vader.locator('td').nth(1)).toHaveText('1') // duration in seconds

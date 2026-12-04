@@ -5,9 +5,12 @@ export const SOUND_FILES = [
   { path: 'Movies/intro.wav', seconds: 2.0 },
   { path: 'Games/Doom/shotgun.wav', seconds: 0.25 },
   { path: 'Games/coin.wav', seconds: 0.5 },
+  // 10 more categories, so the sidebar must show more than the API default of 10
+  ...Array.from({ length: 10 }, (_, i) => ({ path: `Extra${String(i).padStart(2, '0')}/extra${i}.wav`, seconds: 0.1 })),
 ]
 
-export const ALL_NAMES = ['vader', 'yoda', 'intro', 'shotgun', 'coin']
+export const ALL_NAMES = ['vader', 'yoda', 'intro', 'shotgun', 'coin', ...Array.from({ length: 10 }, (_, i) => `extra${i}`)]
+export const ALL_CATEGORIES = ['Games', 'Movies', ...Array.from({ length: 10 }, (_, i) => `Extra${String(i).padStart(2, '0')}`)]
 export const TOPIC = 'e2e/queue'
 
 /** Silent mono 16 bit PCM WAV (so a running audio player stays quiet). */

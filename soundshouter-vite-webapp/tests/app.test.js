@@ -12,8 +12,8 @@ const RESPONSES = {
     { id: 1, name: 'vader', category_id: 1, subcategory_id: 10, duration: 2, play_count: 0 },
     { id: 2, name: 'shotgun', category_id: 2, subcategory_id: null, duration: 1, play_count: 4 },
   ],
-  '/api/v1/categories': [{ id: 1, name: 'Movies' }, { id: 2, name: 'Games' }],
-  '/api/v1/subcategories': [{ id: 10, name: 'StarWars', category_id: 1 }],
+  '/api/v1/categories?limit=1000': [{ id: 1, name: 'Movies' }, { id: 2, name: 'Games' }],
+  '/api/v1/subcategories?limit=1000': [{ id: 10, name: 'StarWars', category_id: 1 }],
 }
 
 beforeAll(() => {

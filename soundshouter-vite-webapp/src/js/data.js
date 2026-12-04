@@ -84,7 +84,7 @@ export function getSounds() {
 }
 
 export function getCategories() {
-    return axios.get('/api/v1/categories')
+    return axios.get('/api/v1/categories?limit=1000') // API default would be 10
         .then(function (response) {
             categories.value = response.data
         })
@@ -94,7 +94,7 @@ export function getCategories() {
 }
 
 export function getSubcategories() {
-    return axios.get('/api/v1/subcategories') 
+    return axios.get('/api/v1/subcategories?limit=1000') // API default would be 10
         .then(function (response) {
             subcategories.value = response.data
         })

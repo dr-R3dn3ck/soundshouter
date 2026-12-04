@@ -101,13 +101,19 @@ describe('API calls', () => {
     expect(data.subcategories.value).toEqual(SUBCATS)
   })
 
-  it('categories and subcategories are requested without limit (API default: 10)', async () => {
+  it('categories and subcategories are requested with limit=1000 (API default would be 10)', async () => {
     axios.get.mockResolvedValue({ data: [] })
     await data.getCategories()
     await data.getSubcategories()
-    // Pins current behaviour: the backend then returns at most 10 entries.
-    expect(axios.get).toHaveBeenNthCalledWith(1, '/api/v1/categories')
-    expect(axios.get).toHaveBeenNthCalledWith(2, '/api/v1/subcategories')
+    expect(axios.get).toHaveBeenNthCalledWith(1, '/api/v1/categories?limit=1000')
+    expect(axios.get).toHaveBeenNthCalledWith(2, '/api/v1/subcategories?limit=1000')
+  })
+
+  it('more than 10 categories all reach the UI state', async () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({ id: i + 1, name: `cat${i}` }))
+    axios.get.mockResolvedValueOnce({ data: many })
+    await data.getCategories()
+    expect(data.categories.value).toHaveLength(12)
   })
 
   it('network errors are swallowed and leave the lists unchanged', async () => {
