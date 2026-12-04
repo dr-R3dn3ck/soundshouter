@@ -1,0 +1,108 @@
+import { test, expect } from '@playwright/test'
+import mqtt from 'mqtt'
+import { ALL_NAMES, TOPIC } from './fixtures.js'
+
+const rows = page => page.locator('tbody tr')
+const rowNames = page => page.locator('tbody tr th')
+const sidebar = page => page.locator('aside#logo-sidebar li')
+const footerSubcats = page => page.locator('footer li')
+const search = page => page.locator('input:visible').first()
+
+async function soundId(request, name) {
+  const sounds = await (await request.get('/api/v1/sounds?limit=1000')).json()
+  return sounds.find(s => s.name === name).id
+}
+
+const sorted = async locator => (await locator.allInnerTexts()).map(t => t.trim()).sort()
+
+let browserErrors = []
+test.beforeEach(async ({ page }) => {
+  browserErrors = []
+  page.on('pageerror', e => browserErrors.push(e.message))
+  page.on('console', m => { if (m.type() === 'error') browserErrors.push(m.text()) })
+  await page.goto('/')
+  await expect(rows(page)).toHaveCount(ALL_NAMES.length)
+})
+
+test.afterEach(() => {
+  expect(browserErrors, 'no JS errors in the browser').toEqual([])
+})
+
+test('page loads and shows all imported sounds', async ({ page }) => {
+  await expect(page.getByText('Soundshouter').first()).toBeVisible()
+  // import order depends on the file system, so compare sorted
+  await expect.poll(() => sorted(rowNames(page))).toEqual([...ALL_NAMES].sort())
+  await expect.poll(() => sorted(sidebar(page))).toEqual(['Games', 'Movies'])
+
+  const vader = rows(page).filter({ hasText: 'vader' })
+  await expect(vader.locator('td').nth(1)).toHaveText('1') // duration in seconds
+  await expect(vader.locator('td').nth(2)).toHaveText('0') // play count
+})
+
+test('search filters by name', async ({ page }) => {
+  await search(page).fill('o')
+  await expect.poll(() => sorted(rowNames(page))).toEqual(['coin', 'intro', 'shotgun', 'yoda'])
+  await search(page).fill('sho')
+  await expect(rowNames(page)).toHaveText(['shotgun'])
+  await search(page).fill('nothing-matches')
+  await expect(rows(page)).toHaveCount(0)
+  await search(page).fill('')
+  await expect(rows(page)).toHaveCount(ALL_NAMES.length)
+})
+
+test('category and subcategory filter', async ({ page }) => {
+  await sidebar(page).filter({ hasText: 'Movies' }).click()
+  await expect.poll(() => sorted(rowNames(page))).toEqual(['intro', 'vader', 'yoda'])
+  await expect(footerSubcats(page)).toHaveText(['StarWars'])
+
+  await footerSubcats(page).filter({ hasText: 'StarWars' }).click()
+  await expect.poll(() => sorted(rowNames(page))).toEqual(['vader', 'yoda'])
+
+  await sidebar(page).filter({ hasText: 'Games' }).click()
+  await expect.poll(() => sorted(rowNames(page))).toEqual(['coin', 'shotgun'])
+  await expect(footerSubcats(page)).toHaveText(['Doom'])
+  await footerSubcats(page).click()
+  await expect(rowNames(page)).toHaveText(['shotgun'])
+})
+
+test('SHOUT posts to /api/v1/play/{id} and the id arrives via MQTT', async ({ page, request }) => {
+  const id = await soundId(request, 'shotgun')
+
+  const client = await mqtt.connectAsync(process.env.E2E_MQTT_URL, { clientId: 'e2e-listener', reconnectPeriod: 0 })
+  try {
+    await client.subscribeAsync(TOPIC)
+    const received = new Promise(resolve => client.on('message', (topic, payload) => resolve({ topic, payload: payload.toString() })))
+
+    const reqPromise = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith(`/api/v1/play/${id}`))
+    const respPromise = page.waitForResponse(r => r.url().endsWith(`/api/v1/play/${id}`))
+    await rows(page).filter({ hasText: 'shotgun' }).getByRole('button', { name: /SHOUT/ }).click()
+
+    await reqPromise
+    const resp = await respPromise
+    expect(resp.status()).toBe(200)
+    expect(await resp.json()).toBe(id)
+
+    const msg = await Promise.race([received, new Promise((_, rej) => setTimeout(() => rej(new Error('no MQTT message')), 5000))])
+    expect(msg).toEqual({ topic: TOPIC, payload: String(id) })
+  } finally {
+    await client.endAsync()
+  }
+})
+
+// The audio player needs a real output device (OutputStream::try_default().unwrap()).
+// With E2E_AUDIO=1 we also check that it picked up the message and counted the play
+// (the sound files are silent).
+test('audio player increments play count', async ({ page, request }) => {
+  test.skip(!process.env.E2E_AUDIO, 'set E2E_AUDIO=1 on a machine with an audio device')
+  const id = await soundId(request, 'coin')
+  await rows(page).filter({ hasText: 'coin' }).getByRole('button', { name: /SHOUT/ }).click()
+  await expect.poll(async () => {
+    const sounds = await (await request.get('/api/v1/sounds?limit=1000')).json()
+    return sounds.find(s => s.id === id).play_count
+  }, { timeout: 5000 }).toBe(1)
+})
+
+test('embedded API docs are reachable', async ({ page }) => {
+  await page.goto('/swagger-ui/')
+  await expect(page.getByText('/api/v1/sounds').first()).toBeVisible()
+})

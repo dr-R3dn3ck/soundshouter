@@ -9,4 +9,11 @@ test:
 	cd soundshouter-vite-webapp && npm install && npm test && npm run build
 	cd soundshouter && cargo test
 
-.PHONY: build test
+# browser end-to-end tests against the real server (temp HOME, seeded test database)
+# E2E_AUDIO=1 make e2e additionally checks the audio player (needs an audio device)
+e2e:
+	cd soundshouter-vite-webapp && npm install && npm run build
+	cd soundshouter && cargo build
+	cd soundshouter-vite-webapp && npm run e2e
+
+.PHONY: build test e2e
