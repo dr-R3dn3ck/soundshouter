@@ -99,3 +99,45 @@ test('easter egg also opens after Kellerkind and in a tab with an outdated build
   expect(blocked).toBeGreaterThanOrEqual(2)
   expect(errors).toEqual([])
 })
+
+test('three hearts: falling three times is game over and the run lands in the leaderboard', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  await context.addInitScript(() => localStorage.setItem('soundshouter.nick', 'Pechvogel'))
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  await page.goto('/')
+  await expect(page.locator('tbody tr th').first()).toBeVisible()
+  for (let i = 0; i < 5; i++) await page.getByRole('button', { name: /Soundshouter-Logo/ }).click()
+  const dialog = page.getByRole('dialog', { name: 'Treffpunkt' })
+  const canvas = dialog.locator('ml-game canvas')
+  await expect(canvas).toBeVisible()
+  await canvas.click() // play yourself (the autopilot never loses hearts)
+  const state = () => page.evaluate(() => document.querySelector('ml-game').game.state())
+  expect((await state()).lives).toBe(3)
+  await page.waitForTimeout(2200) // plausibility: points need playing time
+  await page.evaluate(() => document.querySelector('ml-game').dispatchEvent(
+    new CustomEvent('ml-score', { detail: { points: 40, game: 'treff', auto: false } })))
+  // Malzrausch: ghosts bounce off, so only the falls below cost hearts (falls always do)
+  await page.evaluate(() => document.querySelector('ml-game').game.drink())
+  for (let i = 0; i < 3; i++) {
+    await page.evaluate(() => document.querySelector('ml-game').game.fall())
+    await page.waitForTimeout(i < 2 ? 1000 : 300) // respawn in between
+  }
+  const s = await state()
+  expect(s.lives).toBe(0)
+  expect(s.over).toBe(true)
+  // the 40 points from above plus whatever the player collected meanwhile
+  await expect(dialog.getByTestId('treff-run-end')).toContainText(/Game Over: \d+ Punkte · Bestwert \d+ · Platz \d+/)
+  const pts = Number((await dialog.getByTestId('treff-run-end').textContent()).match(/(\d+) Punkte/)[1])
+  expect(pts).toBeGreaterThanOrEqual(40)
+  await expect(dialog.locator('ol[aria-label="Top 5"]')).toContainText('Pechvogel')
+  // again: space restarts with three hearts (after a short protection against accidental presses)
+  await page.waitForTimeout(700)
+  await canvas.press('Space')
+  await expect.poll(async () => (await state()).lives).toBe(3)
+  expect((await state()).over).toBe(false)
+  expect(errors).toEqual([])
+  await context.close()
+})
+

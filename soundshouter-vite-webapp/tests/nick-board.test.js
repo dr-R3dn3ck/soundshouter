@@ -98,7 +98,7 @@ describe('nickname', () => {
     expect(chip.attributes('aria-label')).toBe('Nickname: Jo (ändern)')
     await chip.trigger('click')
     expect(w.emitted('nick')).toHaveLength(1)
-    expect(w.findAll('nav ul a').map(a => a.text())).toEqual(['Shouter', 'Hochladen', 'Leaderboard', 'Kellerkind', 'Admin'])
+    expect(w.findAll('nav ul a:not([data-testid])').map(a => a.text())).toEqual(['Shouter', 'Hochladen', 'Leaderboard', 'Kellerkind', 'Admin'])
   })
 })
 

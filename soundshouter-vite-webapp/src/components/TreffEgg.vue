@@ -36,7 +36,14 @@ function onPlayers(e) { players.value = e.detail.players }
 function onSound(e) { lastSound.value = `${e.detail.player} ♪ ${e.detail.name}` }
 
 function onScore(e) { tracker.add(e.detail); runPoints.value = tracker.points }
-function onRunEnd() { tracker.end(); runPoints.value = 0 }
+// game over (0 hearts): the run goes to the leaderboard
+const runEnd = ref('')
+async function onRunEnd() {
+  const points = tracker.points
+  runPoints.value = 0
+  const entry = await tracker.end()
+  runEnd.value = `Game Over: ${points} Punkte` + (entry ? ` · Bestwert ${entry.jumprun_best} · Platz ${entry.rank}` : '')
+}
 // the game takes the global nickname (restarts the game when it changes)
 watch(nick, n => { if (game) game.setAttribute('name', n) })
 
@@ -107,6 +114,7 @@ onBeforeUnmount(() => {
         <span class="text-ink-soft">Du: <button type="button" @click="emit('nick')" data-testid="treff-nick"
           class="text-cyan font-bold underline underline-offset-4">{{ nick }}</button></span>
         <span class="text-ink-soft" data-testid="treff-run">Lauf: <b class="text-malz">{{ runPoints }}</b></span>
+        <span class="text-magenta" aria-live="polite" data-testid="treff-run-end">{{ runEnd }}</span>
         <button type="button" @click="toggleSounds" :aria-pressed="soundsOn ? 'true' : 'false'"
           class="h-9 px-3 rounded-full border-2 font-bold transition-colors"
           :class="soundsOn ? 'bg-tint-malz text-malz border-malz' : 'text-ink-muted border-line-strong hover:border-cyan'">
@@ -126,7 +134,7 @@ onBeforeUnmount(() => {
           </aside>
         </div>
         <p class="font-mono text-xs text-ink-muted mt-2">
-          Lautsprecher-Block anstoßen = Sound auf dem Server (Favoriten zuerst) · Bierkrug = 8 s Malzrausch · zwei im Rausch = PROST! · Punkte eines Laufs (bis du runterfällst) zählen im Leaderboard
+          Lautsprecher-Block anstoßen = Sound auf dem Server (Favoriten zuerst) · Bierkrug = 8 s Malzrausch · zwei im Rausch = PROST! · 3 Herzen: Geister und Abstürze kosten eins, bei Game Over zählen die Punkte des Laufs im Leaderboard
         </p>
       </div>
     </div>

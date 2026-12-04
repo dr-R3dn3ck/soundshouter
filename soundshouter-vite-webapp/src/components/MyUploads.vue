@@ -8,7 +8,7 @@ import { isFavorite, toggleFavorite, favorites } from '../js/favorites.js'
 import { onLiveEvent } from '../js/live.js'
 import { PIXEL_HEART } from '../js/categoryIcons.js'
 
-const LABEL = { pending: 'AUSSTEHEND', approved: 'FREIGEGEBEN', rejected: 'ABGELEHNT' }
+const LABEL = { pending: 'AUSSTEHEND', approved: 'FREIGEGEBEN', withdrawn: 'ZURÜCKGEZOGEN', rejected: 'ABGELEHNT' }
 const fmtDate = iso => { try { return new Date(iso).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) } catch { return '' } }
 
 let timer = null
@@ -31,7 +31,7 @@ onBeforeUnmount(() => { clearInterval(timer); stopLive() })
         class="flex flex-wrap items-center gap-x-3 gap-y-2 bg-panel border-2 rounded-md px-3 py-2"
         :class="u.status === 'approved' ? 'border-malz' : 'border-line'">
         <div class="flex-1 min-w-[10rem]">
-          <p class="font-bold" :class="u.status === 'rejected' ? 'text-ink-muted line-through' : 'text-ink'">{{ u.name }}</p>
+          <p class="font-bold" :class="u.status === 'rejected' || u.status === 'withdrawn' ? 'text-ink-muted line-through' : 'text-ink'">{{ u.name }}</p>
           <p class="font-mono text-xs text-ink-muted">{{ u.category }}<template v-if="u.subcategory"> &gt; {{ u.subcategory }}</template> · {{ fmtDate(u.at) }}</p>
         </div>
         <span class="ml-tag" data-testid="my-upload-status"

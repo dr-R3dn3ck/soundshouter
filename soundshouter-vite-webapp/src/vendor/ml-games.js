@@ -262,11 +262,28 @@ function placeMug(seed, ch) {
   }
 }
 
+/* Herz-Pickups (Treffpunkt): selten, eigener Zufallsstrom, schweben über dem Boden */
+const HEART_CHANCE = 0.12;
+function placeHeart(seed, ch) {
+  if (ch.i < 3) return;
+  const r = mulberry32((seed >>> 0) * 29 + ch.i * 2654435761 + 5);
+  if (r() >= HEART_CHANCE) return;
+  for (let k = 0; k < 10; k++) {
+    const c = 1 + Math.floor(r() * (JCH - 2));
+    if (!ch.ground[c]) continue;
+    let free = true;
+    for (let row = JGROUND - 4; row < JGROUND; row++) if (ch.blocks.has(c + ',' + row)) free = false;
+    if (!free || ch.mugs.some(m => Math.abs(m.x - ((ch.i * JCH + c) * JT + 9)) < JT * 2)) continue;
+    ch.hearts.push({ x: (ch.i * JCH + c) * JT + 9, y: (JGROUND - 2) * JT + 4, taken: false });
+    return;
+  }
+}
+
 function makeLevel(seed, finite, opts) {
   const chunks = new Map();
   function gen(i) {
     const r = mulberry32((seed >>> 0) * 31 + i * 104729 + 7);
-    const ch = { i, ground: new Array(JCH).fill(true), blocks: new Map(), coins: [], ghosts: [], mugs: [], flag: null };
+    const ch = { i, ground: new Array(JCH).fill(true), blocks: new Map(), coins: [], ghosts: [], mugs: [], hearts: [], flag: null };
     const base = i * JCH;
     const set = (c, row, t) => ch.blocks.set(c + ',' + row, t);
     const coin = (c, row) => ch.coins.push({ x: (base + c) * JT + 9, y: row * JT + 9, taken: false });
@@ -307,6 +324,7 @@ function makeLevel(seed, finite, opts) {
     }
     if (opts && opts.speakers) placeSpeaker(seed, ch);
     if (opts && opts.mugs) placeMug(seed, ch);
+    if (opts && opts.hearts) placeHeart(seed, ch);
     return ch;
   }
   const L = {
@@ -447,6 +465,11 @@ function drawLevel(g, L, camX, t, goal) {
       g.fillStyle = C.paper; g.strokeStyle = C.malz; g.lineWidth = 2;
       g.beginPath(); g.ellipse(x, cn.y, 1 + 4 * sx, 6, 0, 0, 7); g.fill(); g.stroke();
     });
+    ch.hearts.forEach(hp => {
+      if (hp.taken) return;
+      const bob = Math.sin(t * 3.5 + hp.x * 0.05) * 2;
+      g.save(); g.shadowColor = C.magenta; g.shadowBlur = 8; drawHeart(g, hp.x - camX - 7, hp.y - 6 + bob, 2, C.magenta); g.restore();
+    });
     ch.mugs.forEach(m => {
       if (m.taken) return;
       const bob = Math.sin(t * 3 + m.x * 0.03) * 2;
@@ -555,6 +578,8 @@ function newSoundHints(seen, list) {
   return out;
 }
 
+/* Leben im Treffpunkt: 3 zum Start, Herz-Pickups bis 5 */
+const TREFF_LIVES = 3, TREFF_MAX_LIVES = 5;
 /* Malzrausch */
 const RAUSCH_SECONDS = 8, RAUSCH_JUMP = 530, NORMAL_JUMP = 430;
 /* Geist berührt die Figur von der Seite: im Rausch prallt er ab, sonst „autsch“. */
@@ -644,11 +669,11 @@ function treffNet(opts) {
 }
 
 GAMES.treff = {
-  title: 'Treffpunkt', help: 'Läuft von selbst mit · Leertaste / ↑ / tippen = springen · auf Köpfe springen = High Five · Lautsprecher anstoßen = Sound',
+  title: 'Treffpunkt', help: 'Läuft von selbst mit · Leertaste / ↑ / tippen = springen · auf Köpfe springen = High Five · 3 Herzen: Geister und Abstürze kosten eins',
   create(api) {
     const o = api.opts || {};
     const room = o.room || 'megalaessig';
-    const L = makeLevel(hashStr('treff:' + room), 0, { speakers: true, mugs: true });
+    const L = makeLevel(hashStr('treff:' + room), 0, { speakers: true, mugs: true, hearts: true });
     const net = treffNet({ room, server: o.server });
     const colorIdx = irnd(0, TREFF_COLORS.length - 1);
     const name = (o.name || ('Spieler ' + irnd(2, 99))).slice(0, 14);
@@ -657,11 +682,26 @@ GAMES.treff = {
     let camX = shared() * TREFF_SPEED, camPrev = camX;
     const p = newRunner(camX + 150, TREFF_COLORS[colorIdx]);
     const mem = {}, view = new Map();
-    let coins = 0, fives = 0, dead = 0, tick = 0, heartT = 0, lastCount = 0, joinMsg = 0;
+    let coins = 0, fives = 0, dead = 0, tick = 0, heartT = 0, lastCount = 0, lastAlive = 1, joinMsg = 0;
     // Sounds: snd geht mit jeder Positionsnachricht raus, hint = Zeile im HUD
     let snd = null, sndK = 0, busy = false, hint = null;
     let rausch = 0, rn = 0, prosts = 0;
     const prostDone = new Set();
+    // Leben: Geist (außer im Malzrausch) oder Absturz kostet ein Herz; 0 Herzen = Game Over.
+    // Der Autopilot verliert keine Herzen. Ein Lauf endet bei Game Over.
+    let lives = TREFF_LIVES, over = 0, run = newRun(), outMsg = null;
+    const outSeen = new Map();
+    function newRun() { return { coins: 0, fives: 0, dist: 0 }; }
+    function loseLife(fell) {
+      if (api.isAuto() || over) return false;
+      lives--;
+      fl.add(p.x + 7, p.y - 6, fell ? '-♥ abgestürzt' : '-♥ autsch', C.magenta);
+      if (lives > 0) return false;
+      over = 0.001; dead = 0;
+      if (api.runEnd) api.runEnd(0); // die Web-App zählt die eigenen Punkte des Laufs
+      return true;
+    }
+    function restart() { lives = TREFF_LIVES; over = 0; run = newRun(); respawn(); }
     function drink(x, y) {
       rausch = RAUSCH_SECONDS; rn++;
       api.addScore(25);
@@ -692,11 +732,12 @@ GAMES.treff = {
       }).catch(() => false).then(r => { busy = false; return r; });
     }
     const hooks = {
-      coin(cn) { coins++; api.addScore(10); fl.add(cn.x, cn.y - 8, '+1', C.paper); },
+      coin(cn) { coins++; run.coins++; api.addScore(10); fl.add(cn.x, cn.y - 8, '+1', C.paper); },
       stomp(x, y) { api.addScore(30); fl.add(x, y - 14, 'Geist weg', C.cyan); },
       hit() {
         if (ghostTouch(p, rausch) === 'bounce') fl.add(p.x + 7, p.y - 6, 'pling', C.malz);
-        else fl.add(p.x + 7, p.y - 6, 'autsch', C.magenta);
+        else if (api.isAuto()) fl.add(p.x + 7, p.y - 6, 'autsch', C.magenta);
+        else loseLife(false);
       }
     };
     function respawn() { p.x = camX + 150; p.y = 10; p.vx = TREFF_SPEED; p.vy = 0; p.inv = 1.6; }
@@ -705,7 +746,9 @@ GAMES.treff = {
       triggerSound() { return playSound(p.x + 7, p.y - 10, null); },
       // für Tests und die Konsole
       drink() { drink(p.x + 7, p.y - 10); },
-      state: () => ({ rausch, rn, prosts, fives, coins, x: p.x, y: p.y, inv: p.inv }),
+      state: () => ({ rausch, rn, prosts, fives, coins, x: p.x, y: p.y, inv: p.inv, lives, over: over > 0, run: { ...run } }),
+      hurt() { hooks.hit(); },
+      fall() { p.y = H + 40; },
       level: L,
       update(dt, inp) {
         const auto = api.isAuto();
@@ -716,8 +759,13 @@ GAMES.treff = {
         fl.update(dt);
         rausch = Math.max(0, rausch - dt);
         p.rausch = rausch;
-        if (dead) { dead -= dt; if (dead <= 0) { dead = 0; respawn(); } }
+        if (auto && over) restart(); // Zuschauen: gleich weiter
+        if (over) {
+          over += dt;
+          if (over > 0.6 && (wasPressed(inp, 'action') || wasPressed(inp, 'up') || inp.taps.length)) restart();
+        } else if (dead) { dead -= dt; if (dead <= 0) { dead = 0; respawn(); } }
         else {
+          run.dist += TREFF_SPEED * dt / JT;
           const rel = p.x - camX;
           let ctl;
           if (auto) {
@@ -736,14 +784,21 @@ GAMES.treff = {
           if (p.x > camX + W - 30) p.x = camX + W - 30;
           p.inv = Math.max(0, p.inv - dt);
           runnerInteract(p, L, ts, hooks);
-          L.each(p.x - W / 2, ch => ch.mugs.forEach(m => {
-            if (!m.taken && Math.abs(m.x - (p.x + 7)) < 12 && Math.abs(m.y - (p.y + 7)) < 14) { m.taken = true; drink(m.x, m.y - 10); }
-          }));
-          if (p.y > H + 30) { dead = 0.8; api.runEnd && api.runEnd(0); }
+          L.each(p.x - W / 2, ch => {
+            ch.mugs.forEach(m => {
+              if (!m.taken && Math.abs(m.x - (p.x + 7)) < 12 && Math.abs(m.y - (p.y + 7)) < 14) { m.taken = true; drink(m.x, m.y - 10); }
+            });
+            ch.hearts.forEach(hp => {
+              if (hp.taken || lives >= TREFF_MAX_LIVES || Math.abs(hp.x - (p.x + 7)) > 12 || Math.abs(hp.y - (p.y + 7)) > 14) return;
+              hp.taken = true; lives++; fl.add(hp.x, hp.y - 10, '+♥', C.magenta);
+            });
+          });
+          // Absturz: ein Herz weniger (auch im Malzrausch), dann Respawn oder Game Over
+          if (p.y > H + 30) { if (!loseLife(true)) dead = 0.8; }
         }
         // eigene Position teilen (relativ zur Kamera, damit Uhrabweichungen nicht stören)
         tick = (tick + 1) % 1000;
-        const me = { id: net.id, rx: Math.round(p.x - camX), y: Math.round(p.y), vy: Math.round(p.vy), c: colorIdx, n: name, s: coins, k: tick, d: dead ? 1 : 0 };
+        const me = { id: net.id, rx: Math.round(p.x - camX), y: Math.round(p.y), vy: Math.round(p.vy), c: colorIdx, n: name, s: coins, k: tick, d: dead || over ? 1 : 0, h: lives, o: over ? 1 : 0 };
         if (snd) me.snd = snd;
         if (rausch > 0) { me.r = 1; me.rn = rn; }
         net.setMe(me);
@@ -767,10 +822,17 @@ GAMES.treff = {
           v.n = String(d.n || 'Gast').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 14) || 'Gast';
           v.s = Math.max(0, d.s | 0); v.dead = !!d.d;
           v.r = !!d.r; v.rn = d.rn | 0;
+          v.out = !!d.o; v.h = clamp(d.h | 0, 0, TREFF_MAX_LIVES);
+          // "<Nick> ist raus", einmal beim Wechsel auf Game Over
+          if (v.out && !outSeen.get(id)) outMsg = { s: v.n + ' ist raus', t: 3 };
+          outSeen.set(id, v.out);
         });
+        if (outMsg) { outMsg.t -= dt; if (outMsg.t <= 0) outMsg = null; }
         view.forEach((v, id) => { if (!seen.has(id)) view.delete(id); });
         if (view.size > lastCount) { joinMsg = 3; }
-        if (view.size !== lastCount) api.players(view.size + 1);
+        // "Dabei" zählt nur, wer noch im Spiel ist
+        let alive = over ? 0 : 1; view.forEach(v => { if (!v.out) alive++; });
+        if (alive !== lastAlive) { api.players(alive); lastAlive = alive; }
         lastCount = view.size;
         joinMsg = Math.max(0, joinMsg - dt);
         // High Five und Herzen
@@ -779,8 +841,8 @@ GAMES.treff = {
           if (v.dead) return;
           const px = camX + v.rx;
           const dx = (px + 7) - (p.x + 7);
-          if (!dead && p.vy > 50 && Math.abs(dx) < 13 && p.y + p.h > v.y - 3 && p.y + p.h < v.y + 7) {
-            p.vy = -380; fives++; api.addScore(50); fl.add(p.x + 7, p.y - 10, 'HIGH FIVE', C.malz);
+          if (!dead && !over && p.vy > 50 && Math.abs(dx) < 13 && p.y + p.h > v.y - 3 && p.y + p.h < v.y + 7) {
+            p.vy = -380; fives++; run.fives++; api.addScore(50); fl.add(p.x + 7, p.y - 10, 'HIGH FIVE', C.malz);
           }
           if (!dead && prostCheck(prostDone, rn, { rausch, x: p.x, y: p.y }, { id: vid, x: px, y: v.y, r: v.r, rn: v.rn, dead: v.dead })) {
             prosts++; api.addScore(100);
@@ -795,14 +857,21 @@ GAMES.treff = {
         drawLevel(g, L, camX, ts, null);
         fl.draw(g, camX);
         view.forEach(v => {
+          if (v.out) { // nach Game Over: blasse Figur
+            g.save(); g.globalAlpha = 0.25;
+            drawRunner(g, { x: camX + v.rx, y: v.y, vy: 0, inv: 0, color: C.inkMuted }, camX, t, v.n);
+            g.restore(); return;
+          }
           if (v.dead) return;
           drawRunner(g, { x: camX + v.rx, y: v.y, vy: v.vy, inv: 0, rausch: v.r ? 1 : 0, color: TREFF_COLORS[v.c] }, camX, t + v.rx * 0.01, v.n);
         });
-        if (!dead) drawRunner(g, p, camX, t, 'DU', C.malz);
+        if (!dead && !over) drawRunner(g, p, camX, t, 'DU', C.malz);
         // HUD
         g.fillStyle = 'rgba(13,11,16,.55)'; g.fillRect(0, 0, W, 34);
         let total = coins; view.forEach(v => total += v.s);
-        hud(g, 'Dabei', String(view.size + 1), 18, 14, C.magenta);
+        hud(g, 'Dabei', String(lastAlive), 18, 14, C.magenta);
+        // Leben als Pixelherzen unter der Leiste
+        for (let i = 0; i < Math.max(TREFF_LIVES, lives); i++) drawHeart(g, 18 + i * 17, 40, 2, i < lives ? C.magenta : C.lineStrong, i >= lives);
         hud(g, 'Münzen gemeinsam', '× ' + pad(total, 3), 82, 14, C.malz);
         hud(g, 'Deine', '× ' + pad(coins, 2), 210, 14);
         hud(g, 'High Fives', String(fives), 278, 14, C.cyan);
@@ -821,6 +890,17 @@ GAMES.treff = {
           g.globalAlpha = clamp(hint.t * 2, 0, 1);
           text(g, hint.s, W / 2, H - 12, { size: 9, color: C.malz, align: 'center', w: 700 });
           g.globalAlpha = 1;
+        }
+        if (outMsg) {
+          g.globalAlpha = clamp(outMsg.t * 2, 0, 1);
+          text(g, outMsg.s, W / 2, 70, { size: 9, color: C.inkSoft, align: 'center', w: 700 });
+          g.globalAlpha = 1;
+        }
+        if (over) {
+          drawBanner(g, 'Game Over', '> verbindung getrennt. nochmal?');
+          text(g, run.coins + ' Münzen · ' + run.fives + ' High Fives · ' + Math.floor(run.dist) + ' Blöcke weit', W / 2, H / 2 + 34, { size: 8, color: C.malz, align: 'center' });
+          text(g, 'Leertaste / tippen = nochmal · Esc = schließen', W / 2, H / 2 + 50, { size: 8, color: C.inkMuted, align: 'center' });
+          return;
         }
         if (!view.size) {
           text(g, '// noch allein unterwegs. Öffne die Seite ein zweites Mal oder schick den Link rum.', W / 2, 54, { size: 8, color: C.inkMuted, align: 'center' });
@@ -1916,4 +1996,4 @@ class MLGame extends HTMLElement {
 }
 if (!customElements.get('ml-game')) customElements.define('ml-game', MLGame);
 
-export { chooseBoss, KELLER_BOSSES, KELLER_EASY_BOSSES, mouseAim, kellerApply, kellerFan, KELLER_WEAPONS, KELLER_PERKS, makeLevel, newSoundHints, ghostTouch, prostCheck, GAMES, SPEAKER_ROW, JCH, JT, RAUSCH_SECONDS, RAUSCH_JUMP, NORMAL_JUMP };
+export { TREFF_LIVES, TREFF_MAX_LIVES, chooseBoss, KELLER_BOSSES, KELLER_EASY_BOSSES, mouseAim, kellerApply, kellerFan, KELLER_WEAPONS, KELLER_PERKS, makeLevel, newSoundHints, ghostTouch, prostCheck, GAMES, SPEAKER_ROW, JCH, JT, RAUSCH_SECONDS, RAUSCH_JUMP, NORMAL_JUMP };

@@ -134,6 +134,14 @@
     border-color: var(--color-cyan);
   }
   /* compact variant for table rows and the navigation */
+  /* disabled buttons look disabled (e.g. "Löschen" for categories that still have sounds) */
+  .ml-btn:disabled,
+  .ml-btn:disabled:hover {
+    opacity: 0.4;
+    cursor: not-allowed;
+    transform: none;
+    box-shadow: none;
+  }
   .ml-btn--sm {
     font-size: 15px;
     padding: 10px 16px;

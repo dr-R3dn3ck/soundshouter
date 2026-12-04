@@ -10,7 +10,7 @@ import {
 } from '../src/js/treff.js'
 import {
   makeLevel, newSoundHints, ghostTouch, prostCheck, GAMES, SPEAKER_ROW, JCH, mouseAim, kellerFan, KELLER_PERKS, chooseBoss, KELLER_BOSSES, KELLER_EASY_BOSSES,
-  RAUSCH_SECONDS, RAUSCH_JUMP, NORMAL_JUMP,
+  RAUSCH_SECONDS, RAUSCH_JUMP, NORMAL_JUMP, TREFF_LIVES, TREFF_MAX_LIVES,
 } from '../src/vendor/ml-games.js'
 import NavBar from '../src/components/NavBar.vue'
 
@@ -469,5 +469,91 @@ describe('Kellerkind', () => {
       g.damage(boss, boss.max * 0.8); boss.cd = 0; g.update(0.01, inp)
       expect(boss.cd).toBeLessThan(calm)
     })
+  })
+})
+
+describe('Treffpunkt: lives and game over', () => {
+  function game(auto = false) {
+    const ends = []
+    const api = {
+      opts: { room: 'leben-' + Math.random() }, isAuto: () => auto, addScore: () => {},
+      soundHook: null, soundEvent: () => {}, players: () => {}, runEnd: p => ends.push(p),
+    }
+    const g = GAMES.treff.create(api)
+    const inp = { held: new Set(), pressed: new Set(), taps: [], swipe: null, pointer: { x: 0, y: 0, down: false } }
+    return { g, inp, ends }
+  }
+  const tick = (g, inp, n = 1) => { for (let i = 0; i < n; i++) g.update(0.05, inp) }
+
+  it('a ghost costs one heart, then you blink (invulnerable) for a moment', () => {
+    const { g } = game()
+    expect(g.state().lives).toBe(TREFF_LIVES)
+    g.hurt()
+    expect(g.state().lives).toBe(TREFF_LIVES - 1)
+    expect(g.state().inv).toBeGreaterThan(1)
+    g.drink() // Malzrausch: ghosts bounce off
+    g.hurt()
+    expect(g.state().lives).toBe(TREFF_LIVES - 1)
+    g.destroy()
+  })
+
+  it('falling costs a heart even in the Malzrausch; 0 hearts = game over, reported once', () => {
+    const { g, inp, ends } = game()
+    g.drink()
+    g.fall(); tick(g, inp)
+    expect(g.state().lives).toBe(TREFF_LIVES - 1)
+    expect(g.state().over).toBe(false)
+    tick(g, inp, 20) // respawn
+    g.hurt() // Malzrausch: the ghost bounces off
+    expect(g.state().lives).toBe(TREFF_LIVES - 1)
+    g.fall(); tick(g, inp, 20)
+    g.fall(); tick(g, inp)
+    expect(g.state().lives).toBe(0)
+    expect(g.state().over).toBe(true)
+    expect(ends).toHaveLength(1)
+    tick(g, inp, 30)
+    g.hurt(); g.fall(); tick(g, inp)
+    expect(ends).toHaveLength(1) // nothing more while it is over
+    g.destroy()
+  })
+
+  it('again: space or tap restarts with full hearts and a new run', () => {
+    const { g, inp } = game()
+    for (let i = 0; i < TREFF_LIVES; i++) { g.fall(); tick(g, inp, i < TREFF_LIVES - 1 ? 20 : 1) }
+    expect(g.state().over).toBe(true)
+    inp.taps.push({ x: 1, y: 1 }); tick(g, inp) // too early (0.6 s protection)
+    expect(g.state().over).toBe(true)
+    inp.taps.length = 0; tick(g, inp, 15)
+    inp.pressed.add('Space'); tick(g, inp)
+    expect(g.state().over).toBe(false)
+    expect(g.state().lives).toBe(TREFF_LIVES)
+    expect(g.state().run).toEqual({ coins: 0, fives: 0, dist: expect.any(Number) })
+    g.destroy()
+  })
+
+  it('the autopilot never loses hearts', () => {
+    const { g, inp, ends } = game(true)
+    g.hurt(); g.fall(); tick(g, inp)
+    expect(g.state().lives).toBe(TREFF_LIVES)
+    expect(ends).toHaveLength(0)
+    g.destroy()
+  })
+
+  it('heart pickups come from the seed, are rare and fill up to 5 at most', () => {
+    const hearts = L => { const out = []; for (let i = 0; i < 80; i++) out.push(...L.chunk(i).hearts.map(h => h.x)); return out }
+    const a = hearts(makeLevel(4242, 0, { mugs: true, hearts: true }))
+    expect(a).toEqual(hearts(makeLevel(4242, 0, { mugs: true, hearts: true })))
+    expect(a.length).toBeGreaterThan(3)
+    expect(a.length).toBeLessThan(20)
+    expect(hearts(makeLevel(4242, 0, { mugs: true }))).toEqual([])
+    // pickup limit: put hearts right on the player
+    const { g, inp } = game()
+    const L = g.level, s = g.state()
+    const ch = L.chunk(Math.floor(s.x / (JCH * 18)))
+    for (let i = 0; i < 4; i++) ch.hearts.push({ x: s.x + 7, y: s.y + 7, taken: false })
+    tick(g, inp)
+    expect(g.state().lives).toBe(TREFF_MAX_LIVES)
+    expect(ch.hearts.filter(h => !h.taken).length).toBeGreaterThanOrEqual(2) // not taken when full
+    g.destroy()
   })
 })

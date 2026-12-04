@@ -367,7 +367,8 @@ onMounted(() => {
   window.addEventListener('keydown', onEggKey)
   if (eggWasPending()) eggOpen.value = true
   // live ticker; a shout may change the leaderboard
-  disconnectLive = connectLive(ev => { pushEvent(ev); if (ev.source === 'shout') boardChanged() })
+  disconnectLive = connectLive(ev => { pushEvent(ev); if (ev.source === 'shout') boardChanged() },
+    window.EventSource, () => reloadAll()) // an admin withdrew/changed a sound: reload the lists
 
   
 })

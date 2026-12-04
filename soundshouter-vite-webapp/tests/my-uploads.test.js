@@ -84,4 +84,16 @@ describe('Meine Uploads: view', () => {
     expect(w.find('[data-my-upload="nein"]').exists()).toBe(false)
     w.unmount()
   })
+
+  it('shows uploads that an admin withdrew later', async () => {
+    addUpload({ token: tok(9), name: 'weg', category: 'Games' })
+    axios.post.mockResolvedValue({ data: { [tok(9)]: { status: 'withdrawn', sound_id: 3, name: 'weg', category: 'Games' } } })
+    const w = mount(MyUploads)
+    await flushPromises()
+    const row = w.find('[data-my-upload="weg"]')
+    expect(row.find('[data-testid=my-upload-status]').text()).toBe('ZURÜCKGEZOGEN')
+    expect(row.find('button[aria-label^="SHOUT"]').exists()).toBe(false)
+    w.unmount()
+  })
 })
+

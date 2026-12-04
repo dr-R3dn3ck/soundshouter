@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, defineEmits, ref } from 'vue'
 import { initFlowbite } from 'flowbite'
 import { createTapCounter } from '../js/treff.js'
 import { nick } from '../js/nick.js'
+import { REPO_URL } from '../js/links.js'
 import { TICKER_FILLER, onLiveEvent, createTickerEngine } from '../js/live.js'
 
 // --- Import images ---
@@ -143,7 +144,7 @@ onUnmounted(() => {
       </button>
       <a href="#" class="flex items-center no-underline min-w-0">
         <span class="flex flex-col gap-1">
-          <span class="ml-logo whitespace-nowrap text-[19px] md:text-[26px]">Sound<b>shout</b>er<i>.</i></span>
+          <span class="ml-logo whitespace-nowrap text-[19px] md:text-[22px] xl:text-[26px]">Sound<b>shout</b>er<i>.</i></span>
           <span class="hidden md:block font-mono text-xs text-ink-muted">// soundboard für die LAN</span>
         </span>
       </a>
@@ -152,8 +153,11 @@ onUnmounted(() => {
       <div class="flex items-center gap-2 md:order-2">
         <!-- desktop: nickname in the bar; phones: in the menu (keeps the bar in one row) -->
         <button type="button" @click="emit('nick')" :aria-label="`Nickname: ${nick} (ändern)`" data-testid="nick-chip"
-          class="hidden md:inline-flex items-center gap-1.5 h-11 max-w-[11rem] px-3 rounded-full border-2 border-line-strong text-ink hover:border-cyan font-mono text-sm">
-          <span class="text-ink-muted">Du:</span><span class="truncate text-cyan font-bold">{{ nick }}</span>
+          class="hidden md:inline-flex items-center justify-center gap-1.5 h-11 min-w-11 xl:max-w-[10rem] px-2.5 xl:px-3 rounded-full border-2 border-line-strong text-ink hover:border-cyan font-mono text-sm"
+          :title="`Du: ${nick}`">
+          <!-- narrow desktops: only a person icon (the name is in the tooltip and the label) -->
+          <svg class="size-5 text-cyan xl:hidden" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4" /><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" /></svg>
+          <span class="text-ink-muted max-xl:hidden">Du:</span><span class="truncate text-cyan font-bold max-xl:hidden">{{ nick }}</span>
         </button>
         <button type="button" data-collapse-toggle="navbar-search" aria-controls="navbar-search"
           aria-expanded="false"
@@ -166,7 +170,7 @@ onUnmounted(() => {
           <span class="sr-only">Search</span>
         </button>
 
-        <div class="relative hidden md:block w-72">
+        <div class="relative hidden md:block w-40 xl:w-60">
           <div class="absolute inset-y-0 inset-s-0 flex items-center ps-3 pointer-events-none">
             <svg class="w-4 h-4 text-cyan" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 20 20">
               <path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -224,8 +228,13 @@ onUnmounted(() => {
           </li>
           <li v-for="link in links" :key="link.view">
             <a :href="link.href" :aria-current="view === link.view ? 'page' : undefined"
-              class="block px-3 py-2 rounded-sm text-[15px] no-underline transition-colors hover:bg-magenta hover:text-on-accent"
+              class="block px-3 md:px-2 xl:px-3 py-2 rounded-sm text-[15px] no-underline transition-colors hover:bg-magenta hover:text-on-accent"
               :class="view === link.view ? 'text-magenta' : 'text-ink'">{{ link.label }}</a>
+          </li>
+          <!-- phones: the footer credit line is hidden there, so the source link lives in the menu -->
+          <li class="md:hidden">
+            <a :href="REPO_URL" target="_blank" rel="noopener noreferrer" data-testid="repo-link-mobile"
+              class="block px-3 py-2 rounded-sm font-mono text-sm text-cyan underline underline-offset-4 hover:bg-magenta hover:text-on-accent">// quellcode auf github</a>
           </li>
         </ul>
       </div>

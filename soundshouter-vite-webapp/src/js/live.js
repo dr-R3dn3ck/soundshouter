@@ -90,12 +90,18 @@ export function createTickerEngine({ base = 140, max = 600, gap = 48, accel = 15
   }
 }
 
-/** connects to the event stream; returns a function that disconnects */
-export function connectLive(onEvent = pushEvent, Source = window.EventSource) {
+/**
+ * connects to the event stream; `onSounds` is called when an admin withdrew, restored,
+ * changed or deleted a sound. Returns a function that disconnects.
+ */
+export function connectLive(onEvent = pushEvent, Source = window.EventSource, onSounds = () => {}) {
   if (!Source) return () => {}
   const es = new Source('/api/v1/events')
   es.addEventListener('play', e => {
     try { onEvent(JSON.parse(e.data)) } catch { /* ignore broken events */ }
+  })
+  es.addEventListener('sounds', e => {
+    try { onSounds(JSON.parse(e.data)) } catch { /* ignore broken events */ }
   })
   return () => es.close()
 }

@@ -3,6 +3,8 @@
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import axios from '../js/axios'
 import CategoryCombo from './CategoryCombo.vue'
+import AdminSounds from './AdminSounds.vue'
+import AdminCategories from './AdminCategories.vue'
 import { categoryOptions, subcategoryOptions } from '../js/combo.js'
 
 const props = defineProps({
@@ -27,6 +29,7 @@ const uploads = ref([])
 const loading = ref(false)
 const notice = ref('')
 const audioUrls = reactive({})
+const tab = ref('pending') // pending | sounds
 
 const headers = () => ({ [HEADER]: secret.value })
 
@@ -164,6 +167,20 @@ const fmt = s => (Math.round(s * 100) / 100).toFixed(2)
                 <button type="button" class="ml-btn ml-btn--ghost ml-btn--sm ms-auto" @click="load">Neu laden</button>
                 <button type="button" class="ml-btn ml-btn--ghost ml-btn--sm" @click="signOut">Abmelden</button>
             </div>
+            <div class="mt-4 flex gap-2" role="tablist" aria-label="Admin">
+                <button type="button" role="tab" :aria-selected="tab === 'pending' ? 'true' : 'false'" @click="tab = 'pending'"
+                    class="min-h-11 px-4 rounded-md border-2 font-bold" :class="tab === 'pending' ? 'bg-magenta text-on-accent border-magenta' : 'border-line-strong text-ink hover:border-cyan'">
+                    Ausstehend ({{ uploads.length }})</button>
+                <button type="button" role="tab" :aria-selected="tab === 'sounds' ? 'true' : 'false'" @click="tab = 'sounds'"
+                    class="min-h-11 px-4 rounded-md border-2 font-bold" :class="tab === 'sounds' ? 'bg-magenta text-on-accent border-magenta' : 'border-line-strong text-ink hover:border-cyan'">
+                    Freigegebene Sounds</button>
+                <button type="button" role="tab" :aria-selected="tab === 'categories' ? 'true' : 'false'" @click="tab = 'categories'"
+                    class="min-h-11 px-4 rounded-md border-2 font-bold" :class="tab === 'categories' ? 'bg-magenta text-on-accent border-magenta' : 'border-line-strong text-ink hover:border-cyan'">
+                    Kategorien</button>
+            </div>
+            <AdminSounds v-if="tab === 'sounds'" :headers="headers" :categories="categories" :subcategories="subcategories" @changed="emit('approved')" />
+            <AdminCategories v-else-if="tab === 'categories'" :headers="headers" @changed="emit('approved')" />
+            <template v-else>
             <p v-if="notice" class="ml-reward mt-3" role="status">{{ notice }}</p>
 
             <p v-if="!loading && !uploads.length" class="mt-6 text-ink-soft">Nichts zu tun. Alle Uploads sind abgearbeitet.</p>
@@ -203,6 +220,7 @@ const fmt = s => (Math.round(s * 100) / 100).toFixed(2)
                     <p v-if="u.error" class="font-mono text-sm text-magenta" role="alert">{{ u.error }}</p>
                 </li>
             </ul>
+            </template>
         </template>
     </div>
 </template>
