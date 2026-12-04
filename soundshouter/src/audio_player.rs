@@ -10,6 +10,42 @@ use std::{thread};
 use std::path::PathBuf;
 use log::{debug, error};
 use crate::db::models::{PSound};
+
+type DbCon = PooledConnection<ConnectionManager<SqliteConnection>>;
+
+/// Decoded sound as handed to an [`AudioOutput`].
+pub type SoundSource = rodio::Decoder<BufReader<File>>;
+
+/// Where decoded sounds are played. The production implementation is
+/// [`RodioOutput`]; tests use a silent implementation, so no audio hardware is needed.
+pub trait AudioOutput {
+    /// Starts playing `source` without blocking (sounds may overlap).
+    fn play(&self, source: SoundSource) -> Result<(), String>;
+}
+
+/// Plays sounds on the default audio device of the system.
+pub struct RodioOutput {
+    // the stream must be kept alive for as long as sounds are played
+    _stream: rodio::OutputStream,
+    handle: rodio::OutputStreamHandle,
+}
+
+impl RodioOutput {
+    pub fn try_default() -> Result<Self, String> {
+        let (stream, handle) = rodio::OutputStream::try_default().map_err(|e| e.to_string())?;
+        Ok(RodioOutput { _stream: stream, handle })
+    }
+}
+
+impl AudioOutput for RodioOutput {
+    fn play(&self, source: SoundSource) -> Result<(), String> {
+        let sink = rodio::Sink::try_new(&self.handle).map_err(|e| e.to_string())?;
+        sink.append(source);
+        sink.detach();
+        Ok(())
+    }
+}
+
 pub struct AudioPlayer {
     pub(crate) db_url: String,
     pub(crate) sound_dir: PathBuf,
@@ -19,8 +55,6 @@ pub struct AudioPlayer {
     pub(crate) queue_topic: String,
     pub(crate) queue_keepalive: u64,
 }
-
-use rodio::OutputStreamHandle;
 
 impl Default for AudioPlayer {
     fn default() -> Self {
@@ -37,7 +71,7 @@ impl Default for AudioPlayer {
 }
 
 impl AudioPlayer {
-    fn increment_play_count(&self, sound_id: u32, con: &mut PooledConnection<ConnectionManager<SqliteConnection>>) {
+    fn increment_play_count(&self, sound_id: u32, con: &mut DbCon) {
         use crate::db::schema::sound::dsl::*;
 
         let res = diesel::update(sound)
@@ -53,7 +87,7 @@ impl AudioPlayer {
         }
     }
 
-    fn load_audio(&self, sound_id: u32, con: &mut PooledConnection<ConnectionManager<SqliteConnection>>) -> Option<File> {
+    fn load_audio(&self, sound_id: u32, con: &mut DbCon) -> Option<File> {
         use crate::db::schema::sound;
 
         let snd_lst: Vec<PSound> = if let Ok(snd) = sound::dsl::sound
@@ -85,26 +119,68 @@ impl AudioPlayer {
         }
     }
 
-    fn play_audio(&self, file: File, stream_handle: &OutputStreamHandle) {
-        let sink = rodio::Sink::try_new(&stream_handle).unwrap();
-        sink.append(rodio::Decoder::new(BufReader::new(file)).unwrap());
-        sink.detach();
-    }
-
-    fn play(&self, id: u32, con: &mut PooledConnection<ConnectionManager<SqliteConnection>>, stream_handle: &OutputStreamHandle) {
-        let pth = self.load_audio(id, con);
-        // increment play count
-        // submit_to_play_queue(id);
-        match pth {
-            Some(file) => {
-                self.play_audio(file, stream_handle);
-                self.increment_play_count(id, con);
-            },
-            None => {}
+    /// Decodes the file and hands it to the output. Returns false (and logs) if the
+    /// file is not a supported audio format or the output fails.
+    fn play_audio(&self, sound_id: u32, file: File, output: &dyn AudioOutput) -> bool {
+        let source = match rodio::Decoder::new(BufReader::new(file)) {
+            Ok(source) => source,
+            Err(e) => {
+                error!("couldn't decode sound {}: {}", sound_id, e);
+                return false;
+            }
         };
+        match output.play(source) {
+            Ok(()) => true,
+            Err(e) => {
+                error!("couldn't play sound {}: {}", sound_id, e);
+                false
+            }
+        }
     }
 
+    /// Plays a sound and counts the play. Returns true if the sound was played.
+    fn play(&self, id: u32, con: &mut DbCon, output: &dyn AudioOutput) -> bool {
+        let Some(file) = self.load_audio(id, con) else { return false };
+        if !self.play_audio(id, file, output) {
+            return false;
+        }
+        self.increment_play_count(id, con);
+        true
+    }
+
+    /// Handles one queue message: the payload is the sound id as decimal text.
+    /// Returns true if a sound was played.
+    fn handle_message(&self, payload: &[u8], pool: &Pool<ConnectionManager<SqliteConnection>>, output: &dyn AudioOutput) -> bool {
+        let Ok(payload_str) = std::str::from_utf8(payload) else {
+            error!("queue message is not valid UTF-8");
+            return false;
+        };
+        debug!("Payload: {}", &payload_str);
+
+        let Ok(id) = payload_str.trim().parse::<u32>() else {
+            error!("queue message is not a sound id: {:?}", payload_str);
+            return false;
+        };
+        match pool.get() {
+            Ok(mut con) => self.play(id, &mut con, output),
+            Err(e) => {
+                error!("no database connection: {}", e);
+                false
+            }
+        }
+    }
+
+    /// Plays queued sounds on the default audio device.
     pub fn poll_queue(&self) {
+        // the output stream is not Send, so it is created on the player thread
+        match RodioOutput::try_default() {
+            Ok(output) => self.poll_queue_with(&output),
+            Err(e) => error!("no audio output device, audio player stopped: {}", e),
+        }
+    }
+
+    /// Subscribes to the queue topic and plays every received sound id on `output`.
+    pub fn poll_queue_with(&self, output: &dyn AudioOutput) {
         // wait for mqtt queue
         thread::sleep(Duration::from_millis(50));
 
@@ -122,36 +198,11 @@ impl AudioPlayer {
             .build(manager)
             .expect("Failed to create the pool.");
 
-        let (_stream, stream_handle) = rodio::OutputStream::try_default().unwrap();
-
         // Iterate to poll the event loop for connection progress
-        let mut con_iter = connection.iter();
-        let mut i = 0;
-        loop {
-            i = if i < usize::MAX { i + 1 } else { 1 };
-
-            let notification = con_iter.next()
-                .expect("audio player connection error");
-
+        for notification in connection.iter() {
             debug!("Notification = {:?}", &notification);
-            match notification {
-                Ok(Event::Incoming(Incoming::Publish(p))) => {
-                    let payload_str = std::str::from_utf8(&p.payload).unwrap();
-                    debug!("Payload: {}", &payload_str);
-
-                    if let Ok(id) = payload_str.parse::<u32>() {
-                        match pool.get() {
-                            Ok(mut con) => {
-                                self.play(id, &mut con, &stream_handle);
-                            },
-                            Err(_e) => {}
-                        };
-                    };
-                }
-                Ok(_) => {}
-                Err(_e) => {
-                    // error!("Error: {:?}", &e);
-                }
+            if let Ok(Event::Incoming(Incoming::Publish(p))) = notification {
+                self.handle_message(&p.payload, &pool, output);
             }
         }
     }
@@ -256,5 +307,156 @@ mod tests {
         let pth = dir.path().join("x.wav");
         std::fs::write(&pth, b"definitely not audio").unwrap();
         assert!(rodio::Decoder::new(BufReader::new(File::open(pth).unwrap())).is_err());
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    //! Playback without audio hardware: a silent output records what would be played.
+    use super::*;
+    use crate::test_util::{start_broker, write_wav, TestDb};
+    use rodio::Source;
+    use std::sync::{mpsc, Arc, Mutex};
+
+    /// Silent output: consumes the decoded samples and records (sample rate, channels,
+    /// number of samples). Can be told to fail like a broken audio device.
+    #[derive(Clone, Default)]
+    struct RecordingOutput {
+        played: Arc<Mutex<Vec<(u32, u16, usize)>>>,
+        fail: bool,
+        notify: Option<mpsc::Sender<()>>,
+    }
+
+    impl AudioOutput for RecordingOutput {
+        fn play(&self, source: SoundSource) -> Result<(), String> {
+            if self.fail {
+                return Err("device gone".to_string());
+            }
+            let (rate, channels) = (source.sample_rate(), source.channels());
+            let samples = source.count();
+            self.played.lock().unwrap().push((rate, channels, samples));
+            if let Some(n) = &self.notify {
+                let _ = n.send(());
+            }
+            Ok(())
+        }
+    }
+
+    fn setup(n: usize) -> (TestDb, AudioPlayer, Pool<ConnectionManager<SqliteConnection>>) {
+        let db = TestDb::new();
+        db.seed(n);
+        let player = AudioPlayer {
+            db_url: db.uri.clone(),
+            sound_dir: db.dir.path().join("sounds"),
+            ..AudioPlayer::default()
+        };
+        let pool = Pool::builder().max_size(2)
+            .build(ConnectionManager::<SqliteConnection>::new(&db.uri)).unwrap();
+        (db, player, pool)
+    }
+
+    fn play_count(db: &TestDb, sound_id: i32) -> i32 {
+        use crate::db::schema::sound::dsl::*;
+        sound.filter(id.eq(sound_id)).select(play_count).first(&mut db.conn()).unwrap()
+    }
+
+    #[test]
+    fn play_hands_decoded_sound_to_output_and_counts() {
+        let (db, p, pool) = setup(2);
+        write_wav(&p.sound_dir.join("cat/sound_02.wav"), 0.5, 8000);
+        let out = RecordingOutput::default();
+
+        assert!(p.play(2, &mut pool.get().unwrap(), &out));
+        assert_eq!(*out.played.lock().unwrap(), vec![(8000, 1, 4000)], "0.5 s mono at 8 kHz");
+        assert_eq!(play_count(&db, 2), 1);
+        assert_eq!(play_count(&db, 1), 0);
+
+        assert!(p.play(2, &mut pool.get().unwrap(), &out));
+        assert_eq!(play_count(&db, 2), 2);
+    }
+
+    #[test]
+    fn broken_file_does_not_panic_and_is_not_counted() {
+        let (db, p, pool) = setup(1);
+        std::fs::create_dir_all(p.sound_dir.join("cat")).unwrap();
+        std::fs::write(p.sound_dir.join("cat/sound_01.wav"), b"RIFF garbage").unwrap();
+        let out = RecordingOutput::default();
+
+        assert!(!p.play(1, &mut pool.get().unwrap(), &out));
+        assert!(out.played.lock().unwrap().is_empty());
+        assert_eq!(play_count(&db, 1), 0);
+    }
+
+    #[test]
+    fn missing_file_or_unknown_id_is_not_played() {
+        let (db, p, pool) = setup(1); // no file on disk
+        let out = RecordingOutput::default();
+        assert!(!p.play(1, &mut pool.get().unwrap(), &out));
+        assert!(!p.play(99, &mut pool.get().unwrap(), &out));
+        assert!(out.played.lock().unwrap().is_empty());
+        assert_eq!(play_count(&db, 1), 0);
+    }
+
+    #[test]
+    fn output_error_does_not_panic_and_is_not_counted() {
+        let (db, p, pool) = setup(1);
+        write_wav(&p.sound_dir.join("cat/sound_01.wav"), 0.1, 8000);
+        let out = RecordingOutput { fail: true, ..Default::default() };
+        assert!(!p.play(1, &mut pool.get().unwrap(), &out));
+        assert_eq!(play_count(&db, 1), 0);
+    }
+
+    #[test]
+    fn handle_message_parses_sound_id() {
+        let (db, p, pool) = setup(1);
+        write_wav(&p.sound_dir.join("cat/sound_01.wav"), 0.1, 8000);
+        let out = RecordingOutput::default();
+
+        assert!(p.handle_message(b"1", &pool, &out));
+        assert!(p.handle_message(b" 1\n", &pool, &out), "surrounding whitespace is ignored");
+        for bad in [&b""[..], b"abc", b"-1", b"1.5", b"\xff\xfe"] {
+            assert!(!p.handle_message(bad, &pool, &out), "{:?}", bad);
+        }
+        assert_eq!(out.played.lock().unwrap().len(), 2);
+        assert_eq!(play_count(&db, 1), 2);
+    }
+
+    /// Full queue path: MQTT message on the topic -> poll_queue_with -> output -> play count.
+    #[test]
+    fn poll_queue_plays_sounds_received_via_mqtt() {
+        let (db, mut p, _pool) = setup(3);
+        write_wav(&p.sound_dir.join("cat/sound_03.wav"), 0.25, 8000);
+        let port = start_broker(db.dir.path());
+        p.queue_port = port;
+        p.queue_topic = "test/player".to_string();
+        p.queue_client_id = "test-player".to_string();
+
+        let (tx, rx) = mpsc::channel();
+        let out = RecordingOutput { notify: Some(tx), ..Default::default() };
+        let played = out.played.clone();
+        std::thread::spawn(move || p.poll_queue_with(&out));
+
+        // publish until the player is subscribed and has played the sound
+        let mut opts = MqttOptions::new("test-api", "127.0.0.1", port);
+        opts.set_keep_alive(Duration::from_secs(5));
+        let (client, mut conn) = Client::new(opts, 10);
+        std::thread::spawn(move || for _ in conn.iter() {});
+        let mut ok = false;
+        for _ in 0..50 {
+            client.publish("test/player", QoS::AtLeastOnce, false, "3").unwrap();
+            if rx.recv_timeout(Duration::from_millis(200)).is_ok() {
+                ok = true;
+                break;
+            }
+        }
+        assert!(ok, "player did not play the queued sound");
+        assert_eq!(played.lock().unwrap()[0], (8000, 1, 2000));
+        // play count is written right after the output call
+        for _ in 0..50 {
+            if play_count(&db, 3) >= 1 { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(play_count(&db, 3) >= 1);
+        assert_eq!(play_count(&db, 1), 0);
     }
 }
