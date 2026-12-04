@@ -129,7 +129,7 @@ fn create_default_config(pth: &PathBuf, data_pth: &PathBuf) -> Result<Config, io
             active: true,
             ip: IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
             port: 1883,
-            topic: "soudnshouter/queue".to_string(),
+            topic: "soundshouter/queue".to_string(),
         }
     };
 
@@ -218,9 +218,18 @@ mod tests {
         assert!(loaded.queue.active);
         assert_eq!(loaded.queue.ip.to_string(), "127.0.0.1");
         assert_eq!(loaded.queue.port, 1883);
-        // NOTE: the default topic has a typo ("soudnshouter"); it works because API and
-        // player read the same value, but this test pins it so a change is deliberate.
-        assert_eq!(loaded.queue.topic, "soudnshouter/queue");
+        // was "soudnshouter/queue" before; existing config files keep their stored value
+        assert_eq!(loaded.queue.topic, "soundshouter/queue");
+    }
+
+    /// Configs created by older versions contain the misspelled topic; it is read as is,
+    /// so API and player keep using the same topic after an update.
+    #[test]
+    fn old_config_with_misspelled_topic_still_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let pth = dir.path().join("config.toml");
+        fs::write(&pth, "[general]\nsound_file_path = \"/s\"\ndb_uri = \"/d\"\n\n[queue]\nactive = true\nip = \"127.0.0.1\"\nport = 1883\ntopic = \"soudnshouter/queue\"\n").unwrap();
+        assert_eq!(load_config(&pth).unwrap().queue.topic, "soudnshouter/queue");
     }
 
     #[test]
