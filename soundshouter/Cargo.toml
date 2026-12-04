@@ -40,3 +40,14 @@ bundled-sqlite = ["dep:libsqlite3-sys"]
 [dev-dependencies]
 tempfile = "3.27.0"
 tokio-tungstenite = "0.21"
+
+[profile.release]
+# drop debug info but keep symbol names (readable panic backtraces, perf)
+strip = "debuginfo"
+
+# smaller binary for distribution/packages: cargo build --profile dist
+# (output in target/dist/); slower to build than --release
+[profile.dist]
+inherits = "release"
+lto = "thin"
+opt-level = "s"
