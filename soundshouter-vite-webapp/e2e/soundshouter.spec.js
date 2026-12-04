@@ -89,11 +89,10 @@ test('SHOUT posts to /api/v1/play/{id} and the id arrives via MQTT', async ({ pa
   }
 })
 
-// The audio player needs a real output device (OutputStream::try_default().unwrap()).
-// With E2E_AUDIO=1 we also check that it picked up the message and counted the play
-// (the sound files are silent).
-test('audio player increments play count', async ({ page, request }) => {
-  test.skip(!process.env.E2E_AUDIO, 'set E2E_AUDIO=1 on a machine with an audio device')
+// The real audio player (MQTT subscriber -> load file -> rodio output -> play count).
+// By default it plays into ALSA's null device (see global-setup.js), so no audio
+// hardware is needed; E2E_AUDIO=1 uses the real device. The sound files are silent.
+test('audio player plays the sound and increments the play count', async ({ page, request }) => {
   const id = await soundId(request, 'coin')
   await rows(page).filter({ hasText: 'coin' }).getByRole('button', { name: /SHOUT/ }).click()
   await expect.poll(async () => {

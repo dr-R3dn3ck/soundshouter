@@ -89,6 +89,17 @@ listen = "127.0.0.1:${consolePort}"
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, '.config'), XDG_DATA_HOME: join(home, '.local', 'share') }
   delete env.ROCKET_CONFIG
 
+  if (!process.env.E2E_AUDIO) {
+    // No audio hardware needed: route ALSA's default device to the null plugin
+    // (discards samples) and keep PipeWire/PulseAudio out of the way. The audio
+    // player then runs its real code path, including opening the output stream.
+    // E2E_AUDIO=1 uses the machine's real audio device instead.
+    writeFileSync(join(home, '.asoundrc'), 'pcm.!default { type null }\nctl.!default { type hw card 0 }\n')
+    const runtime = join(root, 'run')
+    mkdirSync(runtime, { mode: 0o700 })
+    Object.assign(env, { XDG_RUNTIME_DIR: runtime, PULSE_SERVER: 'none', PIPEWIRE_REMOTE: 'none' })
+  }
+
   // Seed through the real CLI import.
   const src = join(root, 'import')
   for (const f of SOUND_FILES) {

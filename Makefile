@@ -10,7 +10,7 @@ test:
 	cd soundshouter && cargo test
 
 # browser end-to-end tests against the real server (temp HOME, seeded test database)
-# E2E_AUDIO=1 make e2e additionally checks the audio player (needs an audio device)
+# audio player plays into the ALSA null device; E2E_AUDIO=1 make e2e uses the real one
 e2e:
 	cd soundshouter-vite-webapp && npm install && npm run build
 	cd soundshouter && cargo build
