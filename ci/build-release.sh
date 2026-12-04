@@ -22,9 +22,9 @@ fi
 
 cd soundshouter
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/release-$arch}"
-cargo build --release --locked --features bundled-sqlite
-bin="$CARGO_TARGET_DIR/release/soundshouter"
-strip "$bin"
+# profile "dist" (Cargo.toml): thin LTO, optimized for size, debug info stripped
+cargo build --profile dist --locked --features bundled-sqlite
+bin="$CARGO_TARGET_DIR/dist/soundshouter"
 
 echo "--- shared libraries"
 ldd "$bin"
