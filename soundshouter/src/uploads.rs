@@ -42,6 +42,8 @@ pub enum UploadError {
     Invalid(String),
     TooLarge(String),
     TooMany,
+    /// too many uploads are waiting for approval
+    Full,
     Conflict(String),
     NotFound,
     Internal(String),
@@ -54,6 +56,7 @@ impl<'r> rocket::response::Responder<'r, 'static> for UploadError {
             UploadError::TooLarge(m) => (Status::PayloadTooLarge, m),
             UploadError::NotFound => (Status::NotFound, "upload not found".to_string()),
             UploadError::Conflict(m) => (Status::Conflict, m),
+            UploadError::Full => (Status::TooManyRequests, "Es warten schon zu viele Uploads auf Freigabe. Versuch es später noch einmal.".to_string()),
             UploadError::TooMany => (Status::TooManyRequests, "zu viele Anfragen, bitte kurz warten".to_string()),
             UploadError::Internal(m) => {
                 error!("upload: {}", m);
@@ -95,9 +98,23 @@ impl<'r> FromRequest<'r> for Admin {
         let Some(secret) = config.admin_secret() else {
             return Outcome::Error((Status::Forbidden, "admin functions are disabled"));
         };
+        // guessing the secret: after a few wrong ones the address has to wait
+        let throttle = req.rocket().state::<crate::control::AdminThrottle>();
+        let ip = req.client_ip().unwrap_or(std::net::IpAddr::from([0, 0, 0, 0]));
+        let now = std::time::Instant::now();
+        if throttle.is_some_and(|t| t.locked(ip, now).is_some()) {
+            return Outcome::Error((Status::TooManyRequests, "too many wrong admin secrets"));
+        }
         match req.headers().get_one(ADMIN_HEADER) {
-            Some(given) if secrets_match(given, secret) => Outcome::Success(Admin),
-            _ => Outcome::Error((Status::Unauthorized, "wrong admin secret")),
+            Some(given) if secrets_match(given, secret) => {
+                if let Some(t) = throttle { t.succeeded(ip); }
+                Outcome::Success(Admin)
+            }
+            Some(_) => {
+                if let Some(t) = throttle { t.failed(ip, now); }
+                Outcome::Error((Status::Unauthorized, "wrong admin secret"))
+            }
+            None => Outcome::Error((Status::Unauthorized, "wrong admin secret")),
         }
     }
 }
@@ -129,6 +146,9 @@ pub fn slug(value: &str) -> String {
     if s.is_empty() { "sound".to_string() } else { s.chars().take(MAX_NAME).collect() }
 }
 
+/// Longest duration that is measured by counting samples (longer files report this).
+const MAX_COUNTED_SECONDS: usize = 3600;
+
 /// Decodes the whole file; returns its length in seconds. Err if it is not audio.
 pub fn audio_duration(path: &Path) -> Result<f32, String> {
     use rodio::Source;
@@ -138,7 +158,10 @@ pub fn audio_duration(path: &Path) -> Result<f32, String> {
         return Ok(d.as_secs_f32());
     }
     let (rate, channels) = (decoder.sample_rate().get() as f32, decoder.channels().get() as f32);
-    let samples = decoder.count() as f32;
+    // files without a known length are counted, but not forever: a small file can
+    // decode to hours of audio
+    let cap = (rate * channels) as usize * MAX_COUNTED_SECONDS;
+    let samples = decoder.take(cap).count() as f32;
     Ok(samples / rate / channels)
 }
 
@@ -184,11 +207,14 @@ pub struct UploadFormDoc {
     responses(
         (status = 201, description = "Upload stored, waits for approval by an admin; `token` asks for its status later", body = UploadCreated),
         (status = 413, description = "File or snippet too large / too long"),
+        (status = 429, description = "Too many uploads from this client, or too many uploads are waiting for approval"),
         (status = 422, description = "Not an audio file or invalid name/category")
     )
 )]
 #[post("/uploads", data = "<form>")]
-pub async fn create_upload(db: Db, config: &State<Config>, nick: crate::leaderboard::Nick, mut form: Form<UploadForm<'_>>)
+pub async fn create_upload(db: Db, config: &State<Config>, nick: crate::leaderboard::Nick,
+                           limiter: &State<crate::leaderboard::Limiter>, ip: Option<std::net::IpAddr>,
+                           mut form: Form<UploadForm<'_>>)
     -> Result<(Status, Json<UploadCreated>), UploadError>
 {
     let name = clean_name(&form.name, "Name", true)?.unwrap();
@@ -204,6 +230,21 @@ pub async fn create_upload(db: Db, config: &State<Config>, nick: crate::leaderbo
         return Err(UploadError::TooLarge(format!("Datei ist größer als {} Bytes", limits.max_bytes)));
     }
 
+    // abuse protection: one upload per client every few seconds, and a cap on what waits
+    let abuse = config.limits();
+    if !limiter.allow(ip, "upload", std::time::Duration::from_secs(abuse.upload_interval_secs), std::time::Instant::now()) {
+        return Err(UploadError::TooMany);
+    }
+    if abuse.max_pending_uploads > 0 {
+        let waiting: i64 = db.run(|c| {
+            use crate::db::schema::upload::dsl::*;
+            upload.filter(status.eq(PENDING)).count().get_result(c)
+        }).await.map_err(|e| UploadError::Internal(e.to_string()))?;
+        if waiting >= abuse.max_pending_uploads as i64 {
+            return Err(UploadError::Full);
+        }
+    }
+
     // the server chooses the file name; nothing from the client ends up in a path
     let dir = config.upload_dir();
     fs::create_dir_all(&dir).map_err(|e| UploadError::Internal(e.to_string()))?;
@@ -213,8 +254,9 @@ pub async fn create_upload(db: Db, config: &State<Config>, nick: crate::leaderbo
 
     let check = {
         let path = path.clone();
+        // a decoder that panics on a broken file counts as "not audio"
         rocket::tokio::task::spawn_blocking(move || audio_duration(&path)).await
-            .map_err(|e| UploadError::Internal(e.to_string()))?
+            .unwrap_or_else(|e| Err(e.to_string()))
     };
     let duration = match check {
         Ok(d) if d > 0.0 => d,
@@ -885,5 +927,25 @@ mod tests {
             assert!(doc["paths"][p].is_object(), "{p}");
         }
         assert_eq!(doc["components"]["securitySchemes"]["admin_secret"]["name"], ADMIN_HEADER);
+    }
+    #[test]
+    fn uploads_are_limited_per_client_and_in_total() {
+        let e = env_with(|c| c.limits = Some(crate::config::Limits { upload_interval_secs: 1, max_pending_uploads: 2, ..Default::default() }));
+        let wav = wav_bytes(0.2);
+        assert_eq!(upload(&e, &wav, &[("name", "a"), ("category", "Games")]).0, Status::Created);
+        let (st, body) = upload(&e, &wav, &[("name", "b"), ("category", "Games")]);
+        assert_eq!(st, Status::TooManyRequests, "second upload right away");
+        assert!(body["error"].as_str().unwrap().contains("warten"), "{body}");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert_eq!(upload(&e, &wav, &[("name", "b"), ("category", "Games")]).0, Status::Created);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        // two are waiting: full until an admin decides
+        let (st, body) = upload(&e, &wav, &[("name", "c"), ("category", "Games")]);
+        assert_eq!(st, Status::TooManyRequests);
+        assert!(body["error"].as_str().unwrap().contains("Freigabe"), "{body}");
+        assert_eq!(files_in(&e.upload_dir).len(), 2, "nothing stored for refused uploads");
+        assert_eq!(e.client.delete("/api/v1/admin/uploads/1").header(admin(TEST_ADMIN_SECRET)).dispatch().status(), Status::NoContent);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert_eq!(upload(&e, &wav, &[("name", "c"), ("category", "Games")]).0, Status::Created);
     }
 }

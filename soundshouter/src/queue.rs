@@ -33,8 +33,11 @@ pub struct QueuePublisher {
 
 impl QueuePublisher {
     /// Creates the client and spawns its event loop. Must be called inside a Tokio runtime.
-    pub fn start(ip: String, port: u16, topic: String) -> Self {
+    pub fn start(ip: String, port: u16, topic: String, credentials: Option<(String, String)>) -> Self {
         let mut options = MqttOptions::new(CLIENT_ID, ip, port);
+        if let Some((user, password)) = credentials {
+            options.set_credentials(user, password);
+        }
         options.set_keep_alive(Duration::from_secs(10));
         let (client, mut eventloop) = AsyncClient::new(options, 100);
 
@@ -59,6 +62,11 @@ impl QueuePublisher {
         });
 
         QueuePublisher { client, topic, connected }
+    }
+
+    /// The connection to the broker is up.
+    pub fn is_connected(&self) -> bool {
+        self.connected.load(Ordering::Acquire)
     }
 
     /// Publishes the sound id (decimal text) on the queue topic. Waits up to
@@ -88,7 +96,60 @@ pub fn fairing() -> AdHoc {
             return rocket;
         };
         let publisher = QueuePublisher::start(
-            conf.queue.ip.to_string(), conf.queue.port, conf.queue.topic.clone());
+            conf.queue.ip.to_string(), conf.queue.port, conf.queue.topic.clone(), conf.queue.credentials());
         rocket.manage(publisher)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::free_port;
+
+    /// The broker stays open to the network (hardware buttons publish to it); a login
+    /// in rumqttd.toml plus `[queue] username/password` is the way to lock it.
+    #[rocket::async_test]
+    async fn broker_with_login_refuses_anonymous_clients() {
+        let dir = tempfile::tempdir().unwrap();
+        let port = free_port();
+        let conf = dir.path().join("rumqttd.toml");
+        std::fs::write(&conf, format!(r#"id = 0
+[router]
+id = 0
+max_connections = 100
+max_outgoing_packet_count = 200
+max_segment_size = 104857600
+max_segment_count = 10
+
+[v4.1]
+name = "v4-1"
+listen = "127.0.0.1:{port}"
+next_connection_delay_ms = 1
+
+[v4.1.connections]
+connection_timeout_ms = 60000
+max_payload_size = 20480
+max_inflight_count = 100
+dynamic_filters = true
+
+[v4.1.connections.auth]
+soundshouter = "geheim"
+"#)).unwrap();
+        let conf = conf.to_str().unwrap().to_string();
+        std::thread::spawn(move || { let _ = crate::broker::run_broker(conf); });
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() { break; }
+            time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let anonymous = QueuePublisher::start("127.0.0.1".into(), port, "t".into(), None);
+        let wrong = QueuePublisher::start("127.0.0.1".into(), port, "t".into(),
+                                          Some(("soundshouter".into(), "falsch".into())));
+        let known = QueuePublisher::start("127.0.0.1".into(), port, "t".into(),
+                                          Some(("soundshouter".into(), "geheim".into())));
+        assert_eq!(known.publish(1).await, Ok(()));
+        assert!(known.is_connected());
+        assert!(anonymous.publish(1).await.is_err());
+        assert!(wrong.publish(1).await.is_err());
+    }
 }

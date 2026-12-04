@@ -11,7 +11,6 @@ struct Asset;
 use rocket;
 use rocket::{get, post, routes};
 use rocket::serde::json::Json;
-use rocket::serde::{Serialize};
 use crate::queue::{self, QueuePublisher};
 
 use utoipa::{OpenApi};
@@ -19,10 +18,6 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::db::{Db, load_sounds, load_categories, load_subcategories};
 
-#[derive(Serialize)]
-struct Health {
-    status: String
-}
 
 /// ensures a valid limit
 /// returns min if the value is smaller than min
@@ -39,9 +34,10 @@ fn get_limit(value: Option<u32>, default: u32, min: u32, max: u32) -> i64 {
     }
 }
 
+/// Health check: the same as `/status`.
 #[get("/")]
-fn index() -> Result<Json<Health>, AppError> {
-    Ok(Json(Health{ status: "ok".to_string() }))
+fn index(control: &rocket::State<Arc<Control>>, queue: &rocket::State<QueuePublisher>) -> Json<crate::control::ServerStatus> {
+    Json(crate::control::server_status(control, Some(queue)))
 }
 
 #[utoipa::path(
@@ -126,13 +122,22 @@ async fn subcategories(db: Db, limit: Option<u32>, skip: Option<u32>) -> Result<
     responses(
         (status = OK, description = "Put a sound into the play queue"),
         (status = 404, description = "Sound was withdrawn by an admin"),
-        (status = 503, description = "Couldn't put the sound in queue")
+        (status = 429, description = "Too many plays from this client ([limits] play_interval_ms)"),
+        (status = 503, description = "Couldn't put the sound in queue, or playback is paused (`error: paused`)")
     )
 )]
 #[post("/play/<id>")]
 async fn play(id: u32, queue: &rocket::State<QueuePublisher>, db: Db, nick: crate::leaderboard::Nick,
               ip: Option<std::net::IpAddr>, limiter: &rocket::State<crate::leaderboard::Limiter>,
-              events: &rocket::State<crate::events::Events>) -> Result<Json<u32>, AppError> {
+              events: &rocket::State<crate::events::Events>, control: &rocket::State<Arc<Control>>,
+              config: &rocket::State<Config>) -> Result<Json<u32>, AppError> {
+    if control.is_paused() {
+        return Err(AppError::Paused);
+    }
+    let interval = std::time::Duration::from_millis(config.limits().play_interval_ms);
+    if !limiter.allow(ip, "play", interval, std::time::Instant::now()) {
+        return Err(AppError::TooMany);
+    }
     if crate::sounds_admin::is_hidden(&db, id).await {
         return Err(AppError::NotFound(format!("sound {} was withdrawn", id)));
     }
@@ -143,14 +148,9 @@ async fn play(id: u32, queue: &rocket::State<QueuePublisher>, db: Db, nick: crat
     Ok(id.into())
 }
 
-use rocket::Shutdown;
-use crate::config::{init_app, Config};
-
-#[get("/shutdown")]
-fn shutdown(shutdown: Shutdown) -> &'static str {
-    shutdown.notify();
-    "Shutting down..."
-}
+use std::sync::Arc;
+use crate::config::Config;
+use crate::control::{AdminThrottle, Control};
 
 use rocket::http::{ContentType, Header, Status};
 use rocket::request::{FromRequest, Outcome};
@@ -251,7 +251,8 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
           crate::categories_admin::delete_category, crate::categories_admin::merge_category,
           crate::categories_admin::change_subcategory, crate::categories_admin::delete_subcategory,
           crate::treff::treff_play, crate::leaderboard::leaderboard, crate::leaderboard::post_game,
-          crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events),
+          crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events,
+          crate::control::status, crate::control::pause, crate::control::resume, crate::control::shutdown),
     components(schemas(Category, SubCategory, Sound, crate::db::models::Upload,
                        crate::uploads::UploadFormDoc, crate::uploads::ApproveRequest,
                        crate::uploads::UploadCreated, crate::uploads::StatusRequest, crate::uploads::UploadStatus,
@@ -260,7 +261,7 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
                        crate::categories_admin::CategoryOverview, crate::categories_admin::SubOverview,
                        crate::categories_admin::Rename, crate::categories_admin::SubChange, crate::categories_admin::Merge,
                        crate::leaderboard::Entry, crate::leaderboard::Board, crate::leaderboard::GameResult,
-                       crate::events::PlayEvent)),
+                       crate::events::PlayEvent, crate::control::ServerStatus, crate::control::ControlEvent)),
     modifiers(&AdminSecurity)
 )]
 struct ApiDoc;
@@ -277,9 +278,32 @@ impl utoipa::Modify for AdminSecurity {
     }
 }
 
-/// Assembles the API, web app and Swagger UI. Used by `run_api` and the tests.
+/// Assembles the API, web app and Swagger UI with its own [`Control`] (tests).
+#[cfg(test)]
 pub fn build_rocket(figment: rocket::figment::Figment, conf: Config) -> rocket::Rocket<rocket::Build> {
+    build_rocket_with(figment, conf, Arc::new(Control::default()))
+}
+
+/// Assembles the API, web app and Swagger UI. `control` is shared with the audio player.
+pub fn build_rocket_with(figment: rocket::figment::Figment, conf: Config, control: Arc<Control>) -> rocket::Rocket<rocket::Build> {
     use rocket::data::{Limits, ToByteUnit};
+    // The client address is used for the rate limits. Rocket would take it from the
+    // X-Real-IP header, which any client can set; only trust a header that the
+    // operator names (behind a reverse proxy).
+    let api = conf.api.clone().unwrap_or_default();
+    let mut figment = match &api.ip_header {
+        Some(h) if !h.trim().is_empty() => figment.merge(("ip_header", h.trim().to_string())),
+        _ => figment.merge(("ip_header", false)),
+    };
+    if let Some(address) = api.address {
+        figment = figment.merge(("address", address));
+    }
+    if let Some(port) = api.port {
+        figment = figment.merge(("port", port));
+    }
+    let limits_conf = conf.limits();
+    let throttle = AdminThrottle::new(limits_conf.admin_max_failures,
+                                      std::time::Duration::from_secs(limits_conf.admin_lock_secs));
     // uploads: the file limit is checked again in the handler with a proper message
     let max = conf.upload_limits().max_bytes;
     let limits = Limits::default()
@@ -289,12 +313,15 @@ pub fn build_rocket(figment: rocket::figment::Figment, conf: Config) -> rocket::
     rocket::custom(figment.merge(("limits", limits)))
         .attach(Db::fairing())
         .manage(conf)
+        .manage(control)
+        .manage(throttle)
         .manage(crate::treff::Relay::default())
         .manage(crate::leaderboard::Limiter::default())
         .manage(crate::events::Events::default())
         .attach(queue::fairing())
         .mount("/api/v1", routes![
-            index, sounds, categories, subcategories, play, shutdown,
+            index, sounds, categories, subcategories, play,
+            crate::control::status, crate::control::pause, crate::control::resume, crate::control::shutdown,
             crate::uploads::create_upload, crate::uploads::admin_check, crate::uploads::list_uploads,
             crate::uploads::upload_audio, crate::uploads::approve_upload, crate::uploads::reject_upload,
             crate::uploads::upload_status,
@@ -315,19 +342,24 @@ pub fn build_rocket(figment: rocket::figment::Figment, conf: Config) -> rocket::
         )
 }
 
-#[rocket::main]
-pub async fn run_api() -> Result<(), rocket::Error> {
-    // load config again (because rocket::main cannot have parameters)
-    let (_dirs, conf) = init_app().expect("failed to init app");
-    if conf.admin_secret().is_none() {
-        log::warn!("admin functions disabled: set [admin] secret in config.toml to approve uploads");
+/// Shortest admin secret that is not warned about.
+const MIN_SECRET_LEN: usize = 12;
+
+/// Runs the API until it is shut down. Blocks; starts its own async runtime.
+pub fn run_api(conf: Config, control: Arc<Control>) -> Result<(), rocket::Error> {
+    match conf.admin_secret() {
+        None => log::warn!("admin functions disabled: set [admin] secret in config.toml to approve uploads"),
+        Some(s) if s.chars().count() < MIN_SECRET_LEN =>
+            log::warn!("the admin secret is shorter than {} characters and easy to guess: use e.g. `openssl rand -hex 24`", MIN_SECRET_LEN),
+        Some(_) => {}
     }
 
-    build_rocket(rocket::Config::figment(), conf)
-        .launch()
-        .await?;
-
-    Ok(())
+    rocket::execute(async move {
+        build_rocket_with(rocket::Config::figment(), conf, control)
+            .launch()
+            .await
+            .map(|_| ())
+    })
 }
 
 #[cfg(test)]
@@ -380,7 +412,13 @@ mod tests {
     #[test]
     fn health_endpoint() {
         let db = TestDb::new();
-        assert_eq!(get_json(&client(&db), "/api/v1/"), serde_json::json!({"status": "ok"}));
+        let c = client(&db);
+        let health = get_json(&c, "/api/v1/");
+        assert_eq!(health["status"], "ok");
+        assert_eq!(health["paused"], false);
+        assert_eq!(health["queue_connected"], false, "no broker in this test");
+        assert_eq!(health["player"], "starting", "no audio player in this test");
+        assert_eq!(get_json(&c, "/api/v1/status"), health);
     }
 
     #[test]
@@ -553,13 +591,14 @@ mod tests {
         paths.sort();
         assert_eq!(paths, ["/api/v1/admin/categories", "/api/v1/admin/categories/{id}", "/api/v1/admin/categories/{id}/merge",
                            "/api/v1/admin/check", "/api/v1/admin/leaderboard", "/api/v1/admin/leaderboard/{nick}",
+                           "/api/v1/admin/pause", "/api/v1/admin/resume", "/api/v1/admin/shutdown",
                            "/api/v1/admin/sounds", "/api/v1/admin/sounds/{id}", "/api/v1/admin/sounds/{id}/audio",
                            "/api/v1/admin/sounds/{id}/hide", "/api/v1/admin/sounds/{id}/restore", "/api/v1/admin/sounds/{id}/show",
                            "/api/v1/admin/subcategories/{id}",
                            "/api/v1/admin/uploads", "/api/v1/admin/uploads/{id}",
                            "/api/v1/admin/uploads/{id}/approve", "/api/v1/admin/uploads/{id}/audio",
                            "/api/v1/categories", "/api/v1/events", "/api/v1/leaderboard", "/api/v1/leaderboard/{game}",
-                           "/api/v1/play/{id}", "/api/v1/sounds", "/api/v1/subcategories",
+                           "/api/v1/play/{id}", "/api/v1/sounds", "/api/v1/status", "/api/v1/subcategories",
                            "/api/v1/treff/play/{id}", "/api/v1/uploads", "/api/v1/uploads/status"]);
         for schema in ["Sound", "Category", "SubCategory"] {
             assert!(doc["components"]["schemas"][schema].is_object(), "{}", schema);
@@ -782,5 +821,128 @@ mod tests {
         let c = client(&db);
         assert_eq!(c.post("/api/v1/play/abc").dispatch().status(), Status::UnprocessableEntity);
         assert_eq!(c.get("/api/v1/play/1").dispatch().status(), Status::NotFound);
+    }
+    // --- admin controls, limits ---------------------------------------------
+
+    fn admin_header() -> rocket::http::Header<'static> {
+        rocket::http::Header::new(crate::uploads::ADMIN_HEADER, crate::test_util::TEST_ADMIN_SECRET)
+    }
+
+    #[test]
+    fn the_old_open_shutdown_route_is_gone() {
+        let db = TestDb::new();
+        let c = client(&db);
+        assert_eq!(c.get("/api/v1/shutdown").dispatch().status(), Status::NotFound);
+        assert_eq!(c.post("/api/v1/admin/shutdown").dispatch().status(), Status::Unauthorized);
+        assert_eq!(c.get("/api/v1/admin/shutdown").header(admin_header()).dispatch().status(), Status::NotFound, "POST only");
+    }
+
+    #[test]
+    fn admins_pause_and_resume_playback() {
+        let db = TestDb::new();
+        db.seed(2);
+        let c = playing_client(&db);
+        let mut controls = c.rocket().state::<crate::events::Events>().unwrap().subscribe_control();
+
+        assert_eq!(c.post("/api/v1/admin/pause").dispatch().status(), Status::Unauthorized);
+        let r = c.post("/api/v1/admin/pause").header(admin_header()).dispatch();
+        assert_eq!(r.status(), Status::Ok);
+        assert_eq!(r.into_json::<Value>().unwrap()["paused"], true);
+        assert_eq!(controls.try_recv().unwrap().paused, true);
+        assert_eq!(get_json(&c, "/api/v1/status")["paused"], true);
+
+        // paused: nothing is queued, and the answer says why
+        let r = c.post("/api/v1/play/1").dispatch();
+        assert_eq!(r.status(), Status::ServiceUnavailable);
+        assert_eq!(r.into_json::<Value>().unwrap()["error"], "paused");
+        let r = c.post("/api/v1/treff/play/1?room=p").dispatch();
+        assert_eq!(r.status(), Status::ServiceUnavailable);
+        assert_eq!(r.into_json::<Value>().unwrap()["error"], "paused");
+
+        // pausing twice announces nothing new
+        assert_eq!(c.post("/api/v1/admin/pause").header(admin_header()).dispatch().status(), Status::Ok);
+        assert!(controls.try_recv().is_err());
+
+        let r = c.post("/api/v1/admin/resume").header(admin_header()).dispatch();
+        assert_eq!(r.into_json::<Value>().unwrap()["paused"], false);
+        assert_eq!(controls.try_recv().unwrap().paused, false);
+        assert_eq!(c.post("/api/v1/play/1").dispatch().status(), Status::Ok);
+    }
+
+    #[test]
+    fn admin_shutdown_stops_the_server() {
+        let db = TestDb::new();
+        let c = client(&db);
+        assert_eq!(c.post("/api/v1/admin/shutdown").header(admin_header()).dispatch().status(), Status::Accepted);
+    }
+
+    #[test]
+    fn plays_are_limited_per_client() {
+        let db = TestDb::new();
+        db.seed(2);
+        let port = start_broker(db.dir.path());
+        let mut conf = test_config(&db.uri, db.dir.path().join("sounds"), port, "test/queue");
+        conf.limits = Some(crate::config::Limits { play_interval_ms: 400, ..Default::default() });
+        let c = Client::tracked(rocket_for(&db.uri, conf)).unwrap();
+        let mut ok = false;
+        for _ in 0..50 { // the publisher connects in the background
+            if c.post("/api/v1/play/1").dispatch().status() == Status::Ok { ok = true; break; }
+            std::thread::sleep(Duration::from_millis(450));
+        }
+        assert!(ok);
+        let r = c.post("/api/v1/play/2").dispatch();
+        assert_eq!(r.status(), Status::TooManyRequests);
+        assert_eq!(r.into_json::<Value>().unwrap()["error"], "too_many");
+        std::thread::sleep(Duration::from_millis(450));
+        assert_eq!(c.post("/api/v1/play/2").dispatch().status(), Status::Ok);
+    }
+
+    /// Rocket would read the client address from X-Real-IP; a client could then use a
+    /// new "address" for every request and never hit a limit.
+    #[test]
+    fn rate_limits_ignore_a_faked_client_address() {
+        let db = TestDb::new();
+        let c = client(&db);
+        let post = |fake: &str| c.post("/api/v1/leaderboard/jumprun").header(ContentType::JSON)
+            .header(nick("Anna")).header(rocket::http::Header::new("X-Real-IP", fake.to_string()))
+            .body(r#"{"points":10,"seconds":20}"#).dispatch().status();
+        assert_eq!(post("10.1.1.1"), Status::Ok);
+        assert_eq!(post("10.2.2.2"), Status::TooManyRequests, "same client, other header");
+    }
+
+    #[test]
+    fn a_configured_proxy_header_is_trusted() {
+        let db = TestDb::new();
+        let mut conf = test_config(&db.uri, db.dir.path().join("sounds"), 1, "test/queue");
+        conf.api = Some(toml::from_str("ip_header = \"X-Forwarded-For\"").unwrap());
+        let c = Client::tracked(rocket_for(&db.uri, conf)).unwrap();
+        let post = |client: &str| c.post("/api/v1/leaderboard/jumprun").header(ContentType::JSON)
+            .header(nick("Anna")).header(rocket::http::Header::new("X-Forwarded-For", client.to_string()))
+            .body(r#"{"points":10,"seconds":20}"#).dispatch().status();
+        assert_eq!(post("10.1.1.1"), Status::Ok);
+        assert_eq!(post("10.2.2.2"), Status::Ok, "another client behind the proxy");
+        assert_eq!(post("10.2.2.2"), Status::TooManyRequests);
+    }
+
+    #[test]
+    fn wrong_admin_secrets_lock_the_client_out() {
+        let db = TestDb::new();
+        let mut conf = test_config(&db.uri, db.dir.path().join("sounds"), 1, "test/queue");
+        conf.limits = Some(crate::config::Limits { admin_max_failures: 3, admin_lock_secs: 1, ..Default::default() });
+        let c = Client::tracked(rocket_for(&db.uri, conf)).unwrap();
+        let check = |secret: Option<&str>| {
+            let mut r = c.get("/api/v1/admin/check");
+            if let Some(s) = secret { r = r.header(rocket::http::Header::new(crate::uploads::ADMIN_HEADER, s.to_string())); }
+            r.dispatch().status()
+        };
+        let good = Some(crate::test_util::TEST_ADMIN_SECRET);
+        // requests without a secret are refused but are no guesses
+        for _ in 0..5 { assert_eq!(check(None), Status::Unauthorized); }
+        assert_eq!(check(good), Status::NoContent);
+        for _ in 0..3 { assert_eq!(check(Some("guess")), Status::Unauthorized); }
+        assert_eq!(check(Some("guess")), Status::TooManyRequests);
+        assert_eq!(check(good), Status::TooManyRequests, "locked, even with the right secret");
+        std::thread::sleep(Duration::from_millis(1100));
+        assert_eq!(check(good), Status::NoContent);
     }
 }

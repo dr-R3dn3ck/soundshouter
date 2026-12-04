@@ -8,6 +8,10 @@ pub enum AppError {
     /// The play queue (MQTT broker) is not reachable.
     QueueError(String),
     NotFound(String),
+    /// An admin paused playback.
+    Paused,
+    /// Too many requests from this client.
+    TooMany,
 }
 
 impl<'r, 'o: 'r> Responder<'r, 'o> for AppError {
@@ -21,6 +25,10 @@ impl<'r, 'o: 'r> Responder<'r, 'o> for AppError {
                 error!("queue error: {}", msg);
                 Status::ServiceUnavailable.respond_to(req)
             },
+            AppError::Paused => (Status::ServiceUnavailable,
+                rocket::serde::json::Json(serde_json::json!({ "error": "paused", "message": "Die Wiedergabe ist pausiert." }))).respond_to(req),
+            AppError::TooMany => (Status::TooManyRequests,
+                rocket::serde::json::Json(serde_json::json!({ "error": "too_many", "message": "Zu schnell, bitte kurz warten." }))).respond_to(req),
             AppError::NotFound(msg) => {
                 log::info!("{}", msg);
                 Status::NotFound.respond_to(req)

@@ -109,11 +109,16 @@ pub fn test_config(db_uri: &str, sound_dir: PathBuf, mqtt_port: u16, topic: &str
             ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
             port: mqtt_port,
             topic: topic.to_string(),
+            username: None,
+            password: None,
         },
         admin: Some(crate::config::Admin { secret: TEST_ADMIN_SECRET.to_string() }),
         upload: None,
         treff: None,
         leaderboard: None,
+        // most tests send many requests from one address; the limits have their own tests
+        limits: Some(crate::config::Limits { play_interval_ms: 0, upload_interval_secs: 0, ..Default::default() }),
+        player: None,
     }
 }
 
@@ -144,7 +149,7 @@ dynamic_filters = true
 "#)).unwrap();
 
     let conf = conf.to_str().unwrap().to_string();
-    std::thread::spawn(move || crate::broker::run_broker(conf));
+    std::thread::spawn(move || { let _ = crate::broker::run_broker(conf); });
 
     for _ in 0..100 {
         if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {

@@ -111,3 +111,56 @@ fn import_and_list() {
         assert!(p.starts_with(h.data_dir().join("sounds").to_str().unwrap()));
     }
 }
+
+fn run_raw(h: &Home, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_soundshouter"))
+        .args(args)
+        .env("HOME", h.dir.path())
+        .env("XDG_CONFIG_HOME", h.dir.path().join(".config"))
+        .env("XDG_DATA_HOME", h.dir.path().join(".local/share"))
+        .env_remove("ROCKET_CONFIG")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn without_a_command_the_help_is_shown() {
+    let h = Home::new();
+    let out = h.run(&[]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("serve") && text.contains("import") && text.contains("backup"), "{text}");
+    assert!(text.contains(concat!("v", env!("CARGO_PKG_VERSION"))), "banner shows the crate version");
+    assert!(!exists(&h.config_dir()), "showing the help creates nothing");
+}
+
+#[test]
+fn version_comes_from_the_crate() {
+    let h = Home::new();
+    let out = h.run(&["--version"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), concat!("soundshouter ", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn broken_config_is_reported_without_a_panic() {
+    let h = Home::new();
+    h.run(&["config"]);
+    std::fs::write(h.config_dir().join("config.toml"), "[general\nthis is not toml").unwrap();
+    let out = run_raw(&h, &["list", "paths"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("config.toml"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+}
+
+#[test]
+fn backup_writes_database_and_refuses_to_overwrite() {
+    let h = Home::new();
+    h.run(&["config"]);
+    let target = h.dir.path().join("backup");
+    let out = h.run(&["backup", target.to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("backup written"));
+    assert!(exists(&target.join("soundshouter.sqlite3")));
+    let again = run_raw(&h, &["backup", target.to_str().unwrap()]);
+    assert_eq!(again.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already exists"));
+}

@@ -3,7 +3,6 @@ mod broker;
 mod db;
 mod audio_player;
 mod api;
-mod connection_pool;
 mod error;
 mod config;
 mod import;
@@ -13,6 +12,8 @@ mod uploads;
 mod treff;
 mod leaderboard;
 mod events;
+mod control;
+mod maintenance;
 mod sounds_admin;
 mod categories_admin;
 #[cfg(test)]
@@ -21,7 +22,7 @@ mod test_util;
 use std::io::Write;
 use std::path::PathBuf;
 use std::str::FromStr;
-use clap::{arg, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use log::info;
 use crate::db::load_all_psounds;
 use crate::config::{init_app};
@@ -29,15 +30,15 @@ use crate::import::import_sounds;
 use crate::cli::run;
 
 #[derive(Parser, Debug)]
-#[clap(name = "soundshouter", version = "0.1.1", about=r#"
+#[clap(name = "soundshouter", version, about = concat!(r#"
 | ================================================================================ |
 |   ____                            _       _                    _                 |
 |  / ___|   ___   _   _  _ __    __| | ___ | |__    ___   _   _ | |_   ___  _ __   |
 |  \___ \  / _ \ | | | || '_ \  / _` |/ __|| '_ \  / _ \ | | | || __| / _ \| '__|  |
 |   ___) || (_) || |_| || | | || (_| |\__ \| | | || (_) || |_| || |_ |  __/| |     |   
 |  |____/  \___/  \__,_||_| |_| \__,_||___/|_| |_| \___/  \__,_| \__| \___||_|     |
-| ================================== v0.1.1 ====================================== |
-"#)]
+| =================================== v"#, env!("CARGO_PKG_VERSION"), r#" ====================================== |
+"#))]
 struct Args {
     #[command(subcommand)]
     cmd: Option<Commands>,
@@ -70,6 +71,11 @@ enum Commands {
     Config {
         #[arg(long = "data-dir", help = "print data directory")]
         data_dir: bool,
+    },
+    /// copy the database and all sound files into a folder (works while the server runs)
+    Backup {
+        #[arg(help = "empty or new folder for the backup")]
+        path: PathBuf
     },
     /// run api, web server, queue and audio player
     Serve,
@@ -114,13 +120,29 @@ fn reset_dirs(dirs: &config::DirConfig, include_config: bool) -> std::io::Result
 fn main() {
     let args = Args::parse();
 
-    let (dirs, conf) = init_app().expect("failed to init app");
-    log4rs::init_file(&dirs.log_conf, Default::default()).unwrap();
+    let Some(cmd) = args.cmd else {
+        // no command: show what there is instead of doing nothing
+        use clap::CommandFactory;
+        let _ = Args::command().print_help();
+        return;
+    };
+
+    let (dirs, conf) = match init_app() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("soundshouter: configuration could not be loaded: {}", e);
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = log4rs::init_file(&dirs.log_conf, Default::default()) {
+        eprintln!("soundshouter: {}: {}", dirs.log_conf.display(), e);
+        std::process::exit(1);
+    }
 
     // create database if it doesn't exist,
     db::run_migration(&mut db::establish_connection(Some(&conf.general.db_uri)));
 
-    if let Some(cmd) = args.cmd {
+    {
         match cmd {
             Commands::Reset { yes, include_config } => {
                 let input  = if yes {
@@ -181,18 +203,22 @@ fn main() {
                     println!("{}", dirs.data_dir.to_str().unwrap_or(""));
                 }
             },
+            Commands::Backup { path } => {
+                match maintenance::backup(&conf, &path) {
+                    Ok(files) => println!("backup written to {} (database and {} files)", path.display(), files),
+                    Err(e) => {
+                        eprintln!("soundshouter: {}", e);
+                        std::process::exit(1);
+                    }
+                }
+            },
             Commands::Serve => {
-                let _result = run(conf.general.db_uri.clone(),
-                                  dirs.queue_conf.to_str()
-                                      .expect("could not create string")
-                                      .to_string(),
-                                    &conf);
-
                 info!("config: {:?}", dirs.config_dir);
-                info!("data:   {:?}", dirs.data_dir)
+                info!("data:   {:?}", dirs.data_dir);
+                maintenance::cleanup_uploads(&conf, std::time::SystemTime::now());
+                run(dirs.queue_conf.to_string_lossy().into_owned(), conf);
             }
         }
-        return;
     }
 }
 
@@ -231,6 +257,9 @@ mod tests {
 
         let a = Args::try_parse_from(["soundshouter", "config", "--data-dir"]).unwrap();
         assert!(matches!(a.cmd, Some(Commands::Config { data_dir: true })));
+
+        let a = Args::try_parse_from(["soundshouter", "backup", "/tmp/b"]).unwrap();
+        assert!(matches!(a.cmd, Some(Commands::Backup { path }) if path == PathBuf::from("/tmp/b")));
 
         let a = Args::try_parse_from(["soundshouter", "serve"]).unwrap();
         assert!(matches!(a.cmd, Some(Commands::Serve)));

@@ -292,6 +292,8 @@ pub fn treff_ws(socket: ws::WebSocket, room: Option<&str>, relay: &State<Relay>)
 pub enum SoundError {
     /// `[treff] sounds = false`
     Disabled,
+    /// an admin paused playback
+    Paused,
     /// another sound in this room was played recently; seconds until the next one
     Cooldown(u64),
     Queue(String),
@@ -301,6 +303,7 @@ impl<'r> rocket::response::Responder<'r, 'static> for SoundError {
     fn respond_to(self, req: &'r Request<'_>) -> rocket::response::Result<'static> {
         let (status, body) = match &self {
             SoundError::Disabled => (Status::Forbidden, serde_json::json!({ "error": "game sounds are disabled" })),
+            SoundError::Paused => (Status::ServiceUnavailable, serde_json::json!({ "error": "paused" })),
             SoundError::Cooldown(s) => (Status::TooManyRequests, serde_json::json!({ "error": "cooldown", "retry_after": s })),
             SoundError::Queue(m) => {
                 log::error!("{}", m);
@@ -334,10 +337,14 @@ impl<'r> rocket::response::Responder<'r, 'static> for SoundError {
 pub async fn treff_play(id: u32, room: Option<&str>, relay: &State<Relay>, config: &State<Config>,
                         queue: &State<QueuePublisher>, db: crate::db::Db, nick: crate::leaderboard::Nick,
                         ip: Option<std::net::IpAddr>, limiter: &State<crate::leaderboard::Limiter>,
-                        events: &State<crate::events::Events>) -> Result<Json<u32>, SoundError> {
+                        events: &State<crate::events::Events>,
+                        control: &State<std::sync::Arc<crate::control::Control>>) -> Result<Json<u32>, SoundError> {
     let settings = config.treff();
     if !settings.sounds {
         return Err(SoundError::Disabled);
+    }
+    if control.is_paused() {
+        return Err(SoundError::Paused);
     }
     if crate::sounds_admin::is_hidden(&db, id).await {
         return Err(SoundError::Disabled);

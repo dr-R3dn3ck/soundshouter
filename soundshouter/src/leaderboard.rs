@@ -42,6 +42,8 @@ const SHOUT_INTERVAL: Duration = Duration::from_secs(1);
 /// Per IP: at most one game result within this time.
 const GAME_INTERVAL: Duration = Duration::from_secs(3);
 const MAX_LIMITER_ENTRIES: usize = 4096;
+/// Longest interval a limit may have; older entries are dropped when the table is full.
+const LIMITER_MEMORY: Duration = Duration::from_secs(3600);
 
 // ---------------------------------------------------------------------------
 // nickname
@@ -85,10 +87,13 @@ pub struct Limiter {
 impl Limiter {
     /// true if `what` from `ip` is allowed now (and remembers it)
     pub fn allow(&self, ip: Option<IpAddr>, what: &'static str, interval: Duration, now: Instant) -> bool {
+        if interval.is_zero() {
+            return true;
+        }
         let ip = ip.unwrap_or(IpAddr::from([0, 0, 0, 0]));
         let mut last = self.last.lock().unwrap();
         if last.len() > MAX_LIMITER_ENTRIES {
-            last.retain(|_, t| now.saturating_duration_since(*t) < GAME_INTERVAL);
+            last.retain(|_, t| now.saturating_duration_since(*t) < LIMITER_MEMORY);
         }
         match last.get(&(ip, what)) {
             Some(t) if now.saturating_duration_since(*t) < interval => false,

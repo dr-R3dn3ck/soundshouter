@@ -18,6 +18,7 @@ use rocket::tokio::sync::broadcast;
 use rocket::{get, Shutdown, State};
 use utoipa::ToSchema;
 
+use crate::control::{Control, ControlEvent};
 use crate::db::Db;
 use crate::leaderboard::{Limiter, Nick};
 
@@ -46,11 +47,11 @@ pub struct SoundChange {
     pub change: &'static str,
 }
 
-/// Broadcast channels of play events and sound changes (managed by Rocket).
-pub struct Events(broadcast::Sender<PlayEvent>, broadcast::Sender<SoundChange>);
+/// Broadcast channels of play events, sound changes and pause/resume (managed by Rocket).
+pub struct Events(broadcast::Sender<PlayEvent>, broadcast::Sender<SoundChange>, broadcast::Sender<ControlEvent>);
 
 impl Default for Events {
-    fn default() -> Self { Events(broadcast::channel(64).0, broadcast::channel(16).0) }
+    fn default() -> Self { Events(broadcast::channel(64).0, broadcast::channel(16).0, broadcast::channel(16).0) }
 }
 
 impl Events {
@@ -58,6 +59,9 @@ impl Events {
     pub fn send(&self, e: PlayEvent) { let _ = self.0.send(e); }
     pub fn subscribe_changes(&self) -> broadcast::Receiver<SoundChange> { self.1.subscribe() }
     pub fn changed(&self, sound_id: i32, change: &'static str) { let _ = self.1.send(SoundChange { sound_id, change }); }
+    pub fn subscribe_control(&self) -> broadcast::Receiver<ControlEvent> { self.2.subscribe() }
+    /// playback was paused or resumed by an admin
+    pub fn control(&self, paused: bool) { let _ = self.2.send(ControlEvent { paused }); }
 }
 
 /// No control characters, at most 50 characters.
@@ -90,14 +94,18 @@ pub async fn announce(db: &Db, events: &Events, limiter: &Limiter, ip: Option<Ip
 #[utoipa::path(
     get,
     path = "/api/v1/events",
-    responses((status = OK, description = "Server-Sent Events: `play` with a PlayEvent as JSON for every accepted play request, `sounds` with a SoundChange when an admin changes a sound",
+    responses((status = OK, description = "Server-Sent Events: `play` with a PlayEvent as JSON for every accepted play request, `sounds` with a SoundChange when an admin changes a sound, `control` with a ControlEvent at the start and when playback is paused or resumed",
                content_type = "text/event-stream", body = PlayEvent))
 )]
 #[get("/events")]
-pub fn events(events: &State<Events>, mut shutdown: Shutdown) -> EventStream![] {
+pub fn events(events: &State<Events>, control: &State<std::sync::Arc<Control>>, mut shutdown: Shutdown) -> EventStream![] {
     let mut rx = events.subscribe();
     let mut changes = events.subscribe_changes();
+    let mut controls = events.subscribe_control();
+    let paused = control.is_paused();
     EventStream! {
+        // a browser that connects (or reconnects) learns the current state first
+        yield Event::json(&ControlEvent { paused }).event("control");
         loop {
             let ev = select! {
                 msg = rx.recv() => match msg {
@@ -107,6 +115,11 @@ pub fn events(events: &State<Events>, mut shutdown: Shutdown) -> EventStream![] 
                 },
                 msg = changes.recv() => match msg {
                     Ok(ch) => Event::json(&ch).event("sounds"),
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                msg = controls.recv() => match msg {
+                    Ok(c) => Event::json(&c).event("control"),
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
