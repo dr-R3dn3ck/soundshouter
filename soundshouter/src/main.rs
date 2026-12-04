@@ -94,6 +94,16 @@ impl ToString for Format {
     }
 }
 
+/// Deletes the data directory (database, imported sounds) and, only if
+/// `include_config` is set, the configuration directory.
+fn reset_dirs(dirs: &config::DirConfig, include_config: bool) -> std::io::Result<()> {
+    std::fs::remove_dir_all(&dirs.data_dir)?;
+    if include_config {
+        std::fs::remove_dir_all(&dirs.config_dir)?;
+    }
+    Ok(())
+}
+
 fn main() {
     let args = Args::parse();
 
@@ -122,8 +132,7 @@ fn main() {
 
                 match input.trim() {
                     "Y" => {
-                        std::fs::remove_dir_all(&dirs.data_dir).expect("failed to reset data dir");
-                        std::fs::remove_dir_all(&dirs.config_dir).expect("failed to reset config dir");
+                        reset_dirs(&dirs, include_config).expect("failed to reset");
                     }
                     _ => {
                         println!("aborted");
@@ -221,6 +230,40 @@ mod tests {
 
         let a = Args::try_parse_from(["soundshouter"]).unwrap();
         assert!(a.cmd.is_none());
+    }
+
+    fn dirs_in(root: &std::path::Path) -> config::DirConfig {
+        let config_dir = root.join("config");
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(data_dir.join("sounds")).unwrap();
+        std::fs::write(config_dir.join("config.toml"), "x").unwrap();
+        std::fs::write(data_dir.join("soundshouter.sqlite3"), "x").unwrap();
+        config::DirConfig {
+            queue_conf: config_dir.join("rumqttd.toml"),
+            log_conf: config_dir.join("log4rs.yml"),
+            config_dir,
+            data_dir,
+        }
+    }
+
+    /// Used to delete the config directory even without --include-config.
+    #[test]
+    fn reset_keeps_config_by_default() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs_in(root.path());
+        reset_dirs(&dirs, false).unwrap();
+        assert!(!dirs.data_dir.exists());
+        assert!(dirs.config_dir.join("config.toml").exists());
+    }
+
+    #[test]
+    fn reset_with_include_config_deletes_both() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs_in(root.path());
+        reset_dirs(&dirs, true).unwrap();
+        assert!(!dirs.data_dir.exists());
+        assert!(!dirs.config_dir.exists());
     }
 
     #[test]
