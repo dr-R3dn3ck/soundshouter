@@ -222,10 +222,8 @@ mod tests {
         assert_eq!(a.category_id, cat.id);
     }
 
-    /// Known bug: `subcategory.name` is UNIQUE across all categories in the migration,
-    /// so e.g. `Movies/Classics` and `Music/Classics` cannot both exist.
+    /// Used to fail: `subcategory.name` was UNIQUE across all categories.
     #[test]
-    #[ignore = "known bug: subcategory name is globally unique (migration up.sql)"]
     fn same_subcategory_name_in_two_categories() {
         let db = TestDb::new();
         let c = &mut db.conn();
@@ -234,6 +232,45 @@ mod tests {
         let a = get_or_create_subcategory(c, "Classics", movies.id).unwrap();
         let b = get_or_create_subcategory(c, "Classics", music.id).expect("second Classics");
         assert_ne!(a.id, b.id);
+    }
+
+    #[test]
+    fn subcategory_name_still_unique_within_category() {
+        use crate::db::models::NewSubCategory;
+        let db = TestDb::new();
+        let c = &mut db.conn();
+        let movies = get_or_create_category(c, "Movies").unwrap();
+        get_or_create_subcategory(c, "Classics", movies.id).unwrap();
+        let dup = NewSubCategory { name: "Classics".to_string(), category_id: movies.id };
+        assert!(diesel::insert_into(crate::db::schema::subcategory::table).values(&dup).execute(c).is_err());
+    }
+
+    /// Upgrading an existing database keeps categories, subcategories (with their ids)
+    /// and the sounds pointing at them.
+    #[test]
+    fn subcategory_migration_keeps_existing_data() {
+        use diesel_migrations::MigrationHarness;
+        let db = TestDb::unmigrated();
+        let c = &mut db.conn();
+        c.run_next_migration(MIGRATIONS).unwrap(); // only the initial schema
+        let movies = get_or_create_category(c, "Movies").unwrap();
+        let games = get_or_create_category(c, "Games").unwrap();
+        let sw = get_or_create_subcategory(c, "StarWars", movies.id).unwrap();
+        let doom = get_or_create_subcategory(c, "Doom", games.id).unwrap();
+        let s = get_or_create_sound(c, "vader", "Movies/StarWars/vader.wav", 1.0, Some(movies.id), Some(sw.id)).unwrap();
+        // old schema: same name in another category is rejected
+        assert!(get_or_create_subcategory(c, "StarWars", games.id).is_err());
+
+        run_migration(c);
+
+        let subs: Vec<SubCategory> = crate::db::schema::subcategory::table
+            .select(SubCategory::as_select()).order(crate::db::schema::subcategory::id).load(c).unwrap();
+        assert_eq!(subs.iter().map(|x| (x.id, x.name.as_str(), x.category_id)).collect::<Vec<_>>(),
+                   vec![(sw.id, "StarWars", movies.id), (doom.id, "Doom", games.id)]);
+        let all = load_all_psounds(&db.uri).unwrap();
+        assert_eq!((all[0].id, all[0].subcategory_id), (s.id, Some(sw.id)));
+        // new schema: allowed now
+        get_or_create_subcategory(c, "StarWars", games.id).unwrap();
     }
 
     #[test]
