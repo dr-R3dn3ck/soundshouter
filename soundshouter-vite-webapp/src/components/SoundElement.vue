@@ -1,5 +1,6 @@
 <script setup>
-import { ref, computed, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { failedShout } from '../js/status.js'
 import { favorites, toggleFavorite } from '../js/favorites.js'
 import { PIXEL_HEART } from '../js/categoryIcons.js'
 
@@ -25,6 +26,14 @@ function shout(event) {
     clearTimeout(timer)
     timer = setTimeout(() => { shouted.value = false }, 1500)
 }
+
+// the server refused or did not answer: take the reward back (the app shows why)
+watch(failedShout, f => {
+    if (f && f.id === props.id) {
+        clearTimeout(timer)
+        shouted.value = false
+    }
+})
 
 onBeforeUnmount(() => clearTimeout(timer))
 

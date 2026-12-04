@@ -56,6 +56,12 @@ topic = "${TOPIC}"
 
 [admin]
 secret = "${ADMIN_SECRET}"
+
+# the specs send many requests from one address; the limits have their own tests
+[limits]
+play_interval_ms = 0
+upload_interval_secs = 0
+admin_max_failures = 0
 `)
   writeFileSync(join(configDir, 'Rocket.toml'), `[default]
 address = "127.0.0.1"

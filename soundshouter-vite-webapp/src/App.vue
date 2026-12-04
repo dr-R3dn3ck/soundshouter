@@ -1,110 +1,3 @@
-<!-- <template>
-  <div>
-    <header class="sticky top-0 z-20">
-      <NavBar @type-Event="filterSounds" />
-    </header>
-
-    <main class="dark:bg-gray-800">
-      <SoundTable :barState="sideBarState">
-        <template #soundelements>
-          <SoundElement
-            v-for="sound in soundsFiltered"
-            :key="sound.id"
-            :id="sound.id"
-            :name="sound.name"
-            :duration="sound.duration"
-            :play_count="sound.play_count"
-            :category_id="sound.category_id"
-            :caterory="sound.category"
-            :subcategory_id="sound.subcategory_id"
-            @emit-shout-event="shoutNow"
-          />
-        </template>
-      </SoundTable>
-    </main>
-
-    <SideBar
-      :barState="sideBarState"
-      @switch-side-bar-state="changeSideBarState"
-    >
-      <template #element>
-        <SideBarElement
-          v-for="category in categories"
-          :key="category.id"
-          :name="category.name"
-          :id="category.id"
-          @click-cat-event="filterSubCategories"
-        />
-      </template>
-    </SideBar>
-
-    <footer
-      class="p-4 bg-gray-800 shadow-sm dark:bg-gray-800 sticky bottom-0 z-20"
-      :class="{ 'ml-64': sideBarState }"
-    >
-      <Footer :subCatProps="subcategoriesFiltered" />
-    </footer>
-  </div>
-</template>
-
-<script setup>
-import { ref, onMounted, onBeforeUnmount, provide } from 'vue'
-import { initFlowbite } from 'flowbite'
-
-import NavBar from './components/NavBar.vue'
-import SoundTable from './components/SoundTable.vue'
-import SoundElement from './components/SoundElement.vue'
-import SideBar from './components/SideBar.vue'
-import SideBarElement from './components/SideBarElement.vue'
-import Footer from './components/Footer.vue'
-import CategoryIcon from './components/CategoryIcon.vue'
-import FavoritesBar from './components/FavoritesBar.vue'
-import UploadView from './components/UploadView.vue'
-import AdminView from './components/AdminView.vue'
-import { computed, watch } from 'vue'
-import { favorites, pruneFavorites } from './js/favorites.js'
-
-import {
-  categories,
-  filterSounds,
-  soundsFiltered,
-  subcategoriesFiltered,
-  filterSubCategories,
-  filterSoundsBySubCatergorie,
-  shoutNow
-} from './js/data.js'
-
-// Local reactive sidebar state
-const sideBarState = ref(true)
-
-function changeSideBarState() {
-  sideBarState.value = !sideBarState.value
-}
-
-// Auto-collapse on small screens
-function handleResize() {
-  const isSmall = window.matchMedia('(max-width: 1023px)').matches
-  sideBarState.value = !isSmall
-}
-
-onMounted(() => {
-  initFlowbite()
-  filterSounds("")
-  handleResize()
-  window.addEventListener('resize', handleResize)
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', handleResize)
-})
-
-// Provide to child components
-function activateOnEvent(id, event) {
-  filterSoundsBySubCatergorie(id, event)
-}
-
-provide('parentFn', activateOnEvent)
-</script> -->
 <template>
   <div class="min-h-screen bg-void text-ink">
     <header class="sticky top-0 z-30">
@@ -120,6 +13,23 @@ provide('parentFn', activateOnEvent)
       class="md:hidden fixed left-3 right-3 bottom-[84px] z-40 px-4 py-3 rounded-md bg-magenta text-on-accent font-mono text-sm font-bold shadow-[4px_4px_0_var(--color-on-accent)] truncate"
       aria-hidden="true">+++ {{ toast.text }}</div>
     <p class="sr-only" aria-live="polite">{{ toast ? toast.text : '' }}</p>
+
+    <!-- server state and errors: paused by an admin, lists not loaded, live connection lost, failed SHOUT -->
+    <div class="fixed bottom-[148px] md:bottom-24 left-3 right-3 z-40 flex flex-col-reverse items-center gap-2 pointer-events-none">
+      <p v-if="paused" data-testid="paused-banner" role="status"
+        class="pointer-events-auto max-w-full px-4 py-2 rounded-md bg-panel border-2 border-magenta text-ink font-mono text-sm font-bold shadow-[4px_4px_0_var(--color-magenta)]">
+        ❚❚ Wiedergabe pausiert. Ein Admin hat die Lautsprecher stummgeschaltet.</p>
+      <p v-if="loadFailed" data-testid="load-error" role="alert"
+        class="pointer-events-auto max-w-full px-4 py-2 rounded-md bg-panel border-2 border-magenta text-ink font-mono text-sm flex flex-wrap items-center gap-3">
+        Die Sounds konnten nicht geladen werden.
+        <button type="button" class="ml-btn ml-btn--ghost ml-btn--sm" @click="reloadAll">Nochmal versuchen</button></p>
+      <p v-else-if="liveConnected === false" data-testid="offline-banner" role="status"
+        class="pointer-events-auto max-w-full px-4 py-2 rounded-md bg-panel border-2 border-line-strong text-ink-soft font-mono text-sm">
+        Verbindung zum Server getrennt. Ich versuche es weiter …</p>
+      <p v-if="errorNotice" :key="errorNotice.id" data-testid="error-toast" role="alert"
+        class="pointer-events-auto max-w-full px-4 py-2 rounded-md bg-magenta text-on-accent font-mono text-sm font-bold shadow-[4px_4px_0_var(--color-on-accent)]">
+        {{ errorNotice.text }}</p>
+    </div>
 
     <main>
       <SoundTable v-if="view === 'sounds'" :barState="sideBarState">
@@ -230,6 +140,8 @@ import LeaderboardView from './components/LeaderboardView.vue'
 import { connectLive, pushEvent, toast } from './js/live.js'
 import { markEggPending, clearEggPending, eggWasPending } from './js/update.js'
 import { boardChanged } from './js/leaderboard.js'
+import { paused, liveConnected, loadFailed, errorNotice, loadStatus } from './js/status.js'
+import axios from './js/axios'
 
 const TreffEgg = defineAsyncComponent(() => import('./components/TreffEgg.vue'))
 const KellerView = defineAsyncComponent(() => import('./components/KellerView.vue'))
@@ -368,7 +280,16 @@ onMounted(() => {
   if (eggWasPending()) eggOpen.value = true
   // live ticker; a shout may change the leaderboard
   disconnectLive = connectLive(ev => { pushEvent(ev); if (ev.source === 'shout') boardChanged() },
-    window.EventSource, () => reloadAll()) // an admin withdrew/changed a sound: reload the lists
+    window.EventSource, () => reloadAll(), // an admin withdrew/changed a sound: reload the lists
+    {
+      onControl: c => { paused.value = !!c.paused },
+      onState: up => {
+        // back online after a failed load: fetch the lists again
+        if (up && (loadFailed.value || liveConnected.value === false)) reloadAll()
+        liveConnected.value = up
+      },
+    })
+  loadStatus(axios)
 
   
 })

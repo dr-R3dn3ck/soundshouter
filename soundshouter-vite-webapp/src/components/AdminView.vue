@@ -5,6 +5,8 @@ import axios from '../js/axios'
 import CategoryCombo from './CategoryCombo.vue'
 import AdminSounds from './AdminSounds.vue'
 import AdminCategories from './AdminCategories.vue'
+import AdminServer from './AdminServer.vue'
+import { ADMIN_SECRET_KEY, ADMIN_HEADER } from '../js/admin.js'
 import { categoryOptions, subcategoryOptions } from '../js/combo.js'
 
 const props = defineProps({
@@ -14,8 +16,8 @@ const props = defineProps({
 const catOptions = computed(() => categoryOptions(props.categories))
 const emit = defineEmits(['approved'])
 
-const SECRET_KEY = 'soundshouter.adminSecret'
-const HEADER = 'X-Admin-Secret'
+const SECRET_KEY = ADMIN_SECRET_KEY
+const HEADER = ADMIN_HEADER
 
 function storedSecret() {
     try { return sessionStorage.getItem(SECRET_KEY) || '' } catch { return '' }
@@ -35,6 +37,7 @@ const headers = () => ({ [HEADER]: secret.value })
 
 function loginMessage(status) {
     if (status === 401) return 'Das Secret stimmt nicht.'
+    if (status === 429) return 'Zu viele Fehlversuche. Warte eine Minute und versuch es dann noch einmal.'
     if (status === 403) return 'Admin-Funktionen sind aus. Trag in der config.toml unter [admin] ein secret ein und starte den Server neu.'
     return 'Der Server antwortet nicht.'
 }
@@ -167,6 +170,7 @@ const fmt = s => (Math.round(s * 100) / 100).toFixed(2)
                 <button type="button" class="ml-btn ml-btn--ghost ml-btn--sm ms-auto" @click="load">Neu laden</button>
                 <button type="button" class="ml-btn ml-btn--ghost ml-btn--sm" @click="signOut">Abmelden</button>
             </div>
+            <AdminServer :headers="headers" />
             <div class="mt-4 flex gap-2" role="tablist" aria-label="Admin">
                 <button type="button" role="tab" :aria-selected="tab === 'pending' ? 'true' : 'false'" @click="tab = 'pending'"
                     class="min-h-11 px-4 rounded-md border-2 font-bold" :class="tab === 'pending' ? 'bg-magenta text-on-accent border-magenta' : 'border-line-strong text-ink hover:border-cyan'">

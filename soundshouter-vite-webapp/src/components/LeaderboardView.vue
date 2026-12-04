@@ -5,6 +5,7 @@
 import { ref, computed, watch, onMounted } from 'vue'
 import axios from '../js/axios'
 import { nick } from '../js/nick.js'
+import { ADMIN_SECRET_KEY } from '../js/admin.js'
 import { fetchBoard, boardVersion } from '../js/leaderboard.js'
 
 const props = defineProps({
@@ -41,7 +42,7 @@ async function resetAll() {
 
 onMounted(() => {
   if (!props.compact) {
-    try { adminSecret.value = sessionStorage.getItem('soundshouter.adminSecret') || '' } catch { /* none */ }
+    try { adminSecret.value = sessionStorage.getItem(ADMIN_SECRET_KEY) || '' } catch { /* none */ }
   }
   load()
 })
