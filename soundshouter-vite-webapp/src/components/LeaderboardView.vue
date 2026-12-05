@@ -60,7 +60,7 @@ watch([boardVersion, nick], load)
   </ol>
 
   <section v-else class="px-4 md:px-8 py-6 md:py-10 max-w-[1100px]" aria-labelledby="board-title">
-    <p class="ml-label">03 // LEADERBOARD</p>
+    <p class="ml-label">05 // LEADERBOARD</p>
     <h1 id="board-title" class="ml-display text-[24px] sm:text-[32px] md:text-[40px] mt-1 md:mt-2">Wer ist am <span class="text-magenta">lautesten</span>?</h1>
     <p class="font-mono text-xs md:text-sm text-ink-muted mt-2" v-if="board">
       Highscore = Jump'n'Run-Bestwert + Kellerkind-Bestwert + {{ board.shout_weight }} × Shouts

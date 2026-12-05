@@ -113,7 +113,7 @@ const doneCount = computed(() => items.value.filter(i => i.status === 'done').le
 
 <template>
     <div class="max-w-[1100px] px-4 md:px-8 pt-6 md:pt-10 pb-28">
-        <p class="ml-label max-md:text-xs">03 // HOCHLADEN</p>
+        <p class="ml-label max-md:text-xs">04 // HOCHLADEN</p>
         <h1 class="ml-display text-[20px] sm:text-[28px] md:text-[40px] mt-1 md:mt-2">
             Neue Sounds für <span class="ml-glitch inline-block text-magenta">alle</span>.
         </h1>

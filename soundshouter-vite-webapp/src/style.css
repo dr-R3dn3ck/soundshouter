@@ -170,7 +170,7 @@
     color: var(--color-malz);
   }
 
-  /* Section label: "01 // SOUNDS" */
+  /* Section label: "02 // SOUNDS" (numbered like the menu) */
   .ml-label {
     font: 400 14px/1.4 var(--font-mono);
     color: var(--color-cyan);

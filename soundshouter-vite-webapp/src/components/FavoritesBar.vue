@@ -8,7 +8,7 @@ defineEmits(['shout'])
 
 <template>
     <section v-if="sounds && sounds.length" aria-labelledby="favorites-title" class="mb-4 md:mb-8">
-        <h2 id="favorites-title" class="ml-label max-md:text-xs mb-2 md:mb-3">01 // FAVORITEN</h2>
+        <h2 id="favorites-title" class="ml-label max-md:text-xs mb-2 md:mb-3">// FAVORITEN</h2>
         <ul class="flex gap-2 md:gap-3 max-md:overflow-x-auto max-md:pb-1 md:flex-wrap" aria-label="Favoriten">
             <li v-for="sound in sounds" :key="sound.id" class="shrink-0">
                 <button type="button" @click="$emit('shout', sound.id, $event)"

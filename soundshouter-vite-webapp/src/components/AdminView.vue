@@ -156,7 +156,7 @@ const fmt = s => (Math.round(s * 100) / 100).toFixed(2)
 
 <template>
     <div class="max-w-[1100px] px-4 md:px-8 pt-6 md:pt-10 pb-28">
-        <p class="ml-label max-md:text-xs">04 // ADMIN</p>
+        <p class="ml-label max-md:text-xs">07 // ADMIN</p>
         <h1 class="ml-display text-[20px] sm:text-[28px] md:text-[40px] mt-1 md:mt-2">
             Neue Sounds <span class="ml-glitch inline-block text-magenta">freigeben</span>.
         </h1>
