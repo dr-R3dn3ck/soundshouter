@@ -93,11 +93,11 @@ export function createTickerEngine({ base = 140, max = 600, gap = 48, accel = 15
 /**
  * connects to the event stream; `onSounds` is called when an admin withdrew, restored,
  * changed or deleted a sound, `onControl({ paused })` at the start and when an admin
- * pauses or resumes playback, `onState(connected)` when the connection opens or is
+ * pauses or resumes playback, `onParty({ reason })` when the party queue or song changes, `onState(connected)` when the connection opens or is
  * lost (the browser reconnects by itself). Returns a function that disconnects.
  */
 export function connectLive(onEvent = pushEvent, Source = window.EventSource, onSounds = () => {},
-                            { onControl = () => {}, onState = () => {} } = {}) {
+                            { onControl = () => {}, onState = () => {}, onParty = () => {}, onUploads = () => {} } = {}) {
   if (!Source) return () => {}
   const es = new Source('/api/v1/events')
   es.onopen = () => onState(true)
@@ -110,6 +110,12 @@ export function connectLive(onEvent = pushEvent, Source = window.EventSource, on
   })
   es.addEventListener('sounds', e => {
     try { onSounds(JSON.parse(e.data)) } catch { /* ignore broken events */ }
+  })
+  es.addEventListener('uploads', e => {
+    try { onUploads(JSON.parse(e.data)) } catch { /* ignore broken events */ }
+  })
+  es.addEventListener('party', e => {
+    try { onParty(JSON.parse(e.data)) } catch { /* ignore broken events */ }
   })
   return () => es.close()
 }

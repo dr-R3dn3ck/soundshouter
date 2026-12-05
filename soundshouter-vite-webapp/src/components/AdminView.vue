@@ -1,12 +1,15 @@
 <script setup>
 // Admin: sign in with the secret from config.toml, review uploads, approve or reject.
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import axios from '../js/axios'
 import CategoryCombo from './CategoryCombo.vue'
 import AdminSounds from './AdminSounds.vue'
 import AdminCategories from './AdminCategories.vue'
 import AdminServer from './AdminServer.vue'
-import { ADMIN_SECRET_KEY, ADMIN_HEADER } from '../js/admin.js'
+import AdminParty from './AdminParty.vue'
+import AdminMixer from './AdminMixer.vue'
+import { partyEnabled } from '../js/party.js'
+import { ADMIN_SECRET_KEY, ADMIN_HEADER, setAdminSecret, askForNotifications, pendingUploads } from '../js/admin.js'
 import { categoryOptions, subcategoryOptions } from '../js/combo.js'
 
 const props = defineProps({
@@ -32,6 +35,8 @@ const loading = ref(false)
 const notice = ref('')
 const audioUrls = reactive({})
 const tab = ref('pending') // pending | sounds
+// a new upload came in (live event): reload the list
+watch(pendingUploads, () => { if (signedIn.value) load() })
 
 const headers = () => ({ [HEADER]: secret.value })
 
@@ -52,7 +57,8 @@ async function signIn() {
         await check(secretInput.value)
         secret.value = secretInput.value
         secretInput.value = ''
-        try { sessionStorage.setItem(SECRET_KEY, secret.value) } catch { /* not remembered */ }
+        setAdminSecret(secret.value)
+        askForNotifications()
         signedIn.value = true
         await load()
     } catch (err) {
@@ -61,7 +67,7 @@ async function signIn() {
 }
 
 function signOut() {
-    try { sessionStorage.removeItem(SECRET_KEY) } catch { /* nothing stored */ }
+    setAdminSecret('')
     secret.value = ''
     signedIn.value = false
     uploads.value = []
@@ -149,7 +155,7 @@ const fmt = s => (Math.round(s * 100) / 100).toFixed(2)
 </script>
 
 <template>
-    <div class="max-w-[960px] mx-auto px-2 sm:px-4 md:px-8 pt-3 md:pt-8 pb-28">
+    <div class="max-w-[1100px] px-4 md:px-8 pt-6 md:pt-10 pb-28">
         <p class="ml-label max-md:text-xs">04 // ADMIN</p>
         <h1 class="ml-display text-[20px] sm:text-[28px] md:text-[40px] mt-1 md:mt-2">
             Neue Sounds <span class="ml-glitch inline-block text-magenta">freigeben</span>.
@@ -171,7 +177,8 @@ const fmt = s => (Math.round(s * 100) / 100).toFixed(2)
                 <button type="button" class="ml-btn ml-btn--ghost ml-btn--sm" @click="signOut">Abmelden</button>
             </div>
             <AdminServer :headers="headers" />
-            <div class="mt-4 flex gap-2" role="tablist" aria-label="Admin">
+            <AdminMixer :headers="headers" />
+            <div class="mt-4 flex flex-wrap gap-2" role="tablist" aria-label="Admin">
                 <button type="button" role="tab" :aria-selected="tab === 'pending' ? 'true' : 'false'" @click="tab = 'pending'"
                     class="min-h-11 px-4 rounded-md border-2 font-bold" :class="tab === 'pending' ? 'bg-magenta text-on-accent border-magenta' : 'border-line-strong text-ink hover:border-cyan'">
                     Ausstehend ({{ uploads.length }})</button>
@@ -181,9 +188,13 @@ const fmt = s => (Math.round(s * 100) / 100).toFixed(2)
                 <button type="button" role="tab" :aria-selected="tab === 'categories' ? 'true' : 'false'" @click="tab = 'categories'"
                     class="min-h-11 px-4 rounded-md border-2 font-bold" :class="tab === 'categories' ? 'bg-magenta text-on-accent border-magenta' : 'border-line-strong text-ink hover:border-cyan'">
                     Kategorien</button>
+                <button v-if="partyEnabled" type="button" role="tab" :aria-selected="tab === 'party' ? 'true' : 'false'" @click="tab = 'party'"
+                    class="min-h-11 px-4 rounded-md border-2 font-bold" :class="tab === 'party' ? 'bg-magenta text-on-accent border-magenta' : 'border-line-strong text-ink hover:border-cyan'">
+                    Party</button>
             </div>
             <AdminSounds v-if="tab === 'sounds'" :headers="headers" :categories="categories" :subcategories="subcategories" @changed="emit('approved')" />
             <AdminCategories v-else-if="tab === 'categories'" :headers="headers" @changed="emit('approved')" />
+            <AdminParty v-else-if="tab === 'party'" :headers="headers" />
             <template v-else>
             <p v-if="notice" class="ml-reward mt-3" role="status">{{ notice }}</p>
 

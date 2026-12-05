@@ -1,12 +1,13 @@
 <template>
   <div class="min-h-screen bg-void text-ink">
-    <header class="sticky top-0 z-30">
+    <header class="sticky top-0 z-[45]">
       <NavBar :view="view" @type-Event="onSearch" @egg="eggOpen = true" @nick="nickOpen = true" />
     </header>
 
     <!-- easter egg: logo 5x or Konami code; component and game are loaded on demand -->
     <TreffEgg v-if="eggOpen" @close="eggOpen = false" @nick="nickOpen = true" />
     <NickDialog v-if="nickOpen" @close="nickOpen = false" />
+    <AdminDock v-if="dockOpen && adminSecret" @close="dockOpen = false" />
 
     <!-- live events: toast on phones (the ticker is hidden there), announced for screen readers everywhere -->
     <div v-if="toast" :key="toast.id" data-testid="live-toast"
@@ -26,6 +27,9 @@
       <p v-else-if="liveConnected === false" data-testid="offline-banner" role="status"
         class="pointer-events-auto max-w-full px-4 py-2 rounded-md bg-panel border-2 border-line-strong text-ink-soft font-mono text-sm">
         Verbindung zum Server getrennt. Ich versuche es weiter …</p>
+      <a v-if="adminNotice && adminSecret" :key="adminNotice.id" href="#admin" data-testid="admin-notice" role="status"
+        class="pointer-events-auto max-w-full px-4 py-2 rounded-md bg-malz text-on-accent font-mono text-sm font-bold shadow-[4px_4px_0_var(--color-on-accent)]">
+        {{ adminNotice.text }} Zur Freigabe →</a>
       <p v-if="errorNotice" :key="errorNotice.id" data-testid="error-toast" role="alert"
         class="pointer-events-auto max-w-full px-4 py-2 rounded-md bg-magenta text-on-accent font-mono text-sm font-bold shadow-[4px_4px_0_var(--color-on-accent)]">
         {{ errorNotice.text }}</p>
@@ -66,12 +70,17 @@
         <AdminView v-else-if="view === 'admin'" :categories="categories" :subcategories="subcategories" @approved="reloadAll" />
         <LeaderboardView v-else-if="view === 'leaderboard'" @nick="nickOpen = true" />
         <KellerView v-else-if="view === 'keller'" @nick="nickOpen = true" />
+        <PartyView v-else-if="view === 'party'" @nick="nickOpen = true" />
       </div>
     </main>
 
     <SideBar
       :barState="sideBarState"
+      :admin="!!adminSecret"
+      :pending="pendingUploads || 0"
+      :party="partyEnabled"
       @switch-side-bar-state="changeSideBarState"
+      @settings="dockOpen = true"
     >
       <template #element>
         <li v-if="loadingCategories" class="px-3 py-2 font-mono text-sm text-ink-muted">
@@ -95,7 +104,17 @@
       :class="sideBarState ? 'lg:ml-64' : 'lg:ml-16'"
     >
       <!-- phones/tablets: favourites + categories as an icon bar, always reachable at the bottom -->
-      <ul v-if="!loadingCategories && quickCategories.length" class="lg:hidden flex gap-1 overflow-x-auto px-2 py-2" aria-label="Kategorien">
+      <ul v-if="(!loadingCategories && quickCategories.length) || adminSecret" class="lg:hidden flex gap-1 overflow-x-auto px-2 py-2" aria-label="Kategorien">
+        <li v-if="adminSecret" class="shrink-0 relative">
+          <button type="button" @click="dockOpen = true" aria-label="Admin-Steuerung öffnen" title="Steuerung"
+            class="inline-flex items-center justify-center size-11 rounded-sm border-2 border-line-strong text-cyan hover:border-cyan">
+            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" />
+              <circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" />
+            </svg>
+          </button>
+          <span v-if="pendingUploads" class="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-malz text-on-accent font-mono text-xs font-bold flex items-center justify-center">{{ pendingUploads }}</span>
+        </li>
         <li v-for="category in quickCategories" :key="category.id" class="shrink-0">
           <button type="button" @click="onCategory(category.id, $event)"
             :aria-label="category.name" :title="category.name"
@@ -137,6 +156,10 @@ import { defineAsyncComponent } from 'vue'
 import { createKonami, isTypingTarget } from './js/treff.js'
 import NickDialog from './components/NickDialog.vue'
 import LeaderboardView from './components/LeaderboardView.vue'
+import PartyView from './components/PartyView.vue'
+import AdminDock from './components/AdminDock.vue'
+import { adminSecret, pendingUploads, adminNotice, onUploadsEvent } from './js/admin.js'
+import { checkParty, partyChanged, partyEnabled, partyVersion, refreshPartyNow } from './js/party.js'
 import { connectLive, pushEvent, toast } from './js/live.js'
 import { markEggPending, clearEggPending, eggWasPending } from './js/update.js'
 import { boardChanged } from './js/leaderboard.js'
@@ -146,6 +169,10 @@ import axios from './js/axios'
 const TreffEgg = defineAsyncComponent(() => import('./components/TreffEgg.vue'))
 const KellerView = defineAsyncComponent(() => import('./components/KellerView.vue'))
 const nickOpen = ref(false)
+const dockOpen = ref(false)
+// the sidebar shows what plays: reload it when the party changes (debounced)
+let nowTimer = null
+watch(partyVersion, () => { clearTimeout(nowTimer); nowTimer = setTimeout(() => partyEnabled.value && refreshPartyNow(axios), 200) })
 let disconnectLive = () => {}
 const eggOpen = ref(false)
 // if loading the egg fails because this tab knows an outdated build, the page reloads
@@ -178,7 +205,7 @@ import {
 const FAVORITES_ID = -1
 
 // views: #upload, #admin, everything else is the sound list
-const VIEWS = ['upload', 'admin', 'leaderboard', 'keller']
+const VIEWS = ['upload', 'admin', 'leaderboard', 'keller', 'party']
 const view = ref('sounds')
 function readView() {
   const h = window.location.hash.replace(/^#/, '')
@@ -283,6 +310,8 @@ onMounted(() => {
     window.EventSource, () => reloadAll(), // an admin withdrew/changed a sound: reload the lists
     {
       onControl: c => { paused.value = !!c.paused },
+      onParty: () => partyChanged(),
+      onUploads: ev => onUploadsEvent(ev),
       onState: up => {
         // back online after a failed load: fetch the lists again
         if (up && (loadFailed.value || liveConnected.value === false)) reloadAll()
@@ -290,6 +319,7 @@ onMounted(() => {
       },
     })
   loadStatus(axios)
+  checkParty(axios).then(on => { if (on) refreshPartyNow(axios) })
 
   
 })
