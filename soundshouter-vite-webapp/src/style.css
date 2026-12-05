@@ -255,6 +255,20 @@
   }
 
   /* Reward feedback (malz), e.g. after SHOUT */
+  /* SHOUT feedback: a megaphone rises out of the button and fades (no layout shift) */
+  .ml-megaphone {
+    position: absolute;
+    left: 50%;
+    top: -4px;
+    width: 30px;
+    height: 30px;
+    margin-left: -15px;
+    color: var(--color-malz);
+    filter: drop-shadow(2px 2px 0 var(--color-magenta-hot));
+    pointer-events: none;
+    z-index: 5;
+    animation: ml-megaphone-fly 0.9s cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+  }
   .ml-reward {
     font: 700 12px/1.2 var(--font-mono);
     letter-spacing: 0.04em;
@@ -262,6 +276,18 @@
   }
 }
 
+@keyframes ml-megaphone-fly {
+  0% { opacity: 0; transform: translateY(8px) scale(0.6) rotate(-12deg); }
+  20% { opacity: 1; transform: translateY(-6px) scale(1.1) rotate(-12deg); }
+  100% { opacity: 0; transform: translateY(-52px) scale(0.9) rotate(-4deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ml-megaphone { animation: ml-megaphone-fade 0.9s ease-out forwards; }
+}
+@keyframes ml-megaphone-fade {
+  0%, 40% { opacity: 1; }
+  100% { opacity: 0; }
+}
 @keyframes ml-blink {
   50% {
     opacity: 0;

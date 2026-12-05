@@ -36,14 +36,22 @@ describe('SoundElement design details', () => {
     expect(mount(SoundElement, { props }).find('.ml-tag').text()).toBe('1')
   })
 
-  it('shows short reward feedback after SHOUT', async () => {
+  it('shows short reward feedback after SHOUT: a flying megaphone, no text in the row', async () => {
     vi.useFakeTimers()
     const w = mount(SoundElement, { props })
-    expect(w.find('[role=status]').text()).toBe('')
+    expect(w.find('[data-testid=shout-megaphone]').exists()).toBe(false)
     await w.find('.ml-shout').trigger('click')
-    expect(w.find('[role=status]').text()).toBe('+1 GESHOUTET')
-    vi.advanceTimersByTime(1500)
+    const first = w.get('[data-testid=shout-megaphone]')
+    expect(first.classes()).toContain('ml-megaphone')
+    expect(w.find('[role=status]').text()).toBe('Geshoutet')
+    expect(w.find('[role=status]').classes()).toContain('sr-only')
+    expect(w.text()).not.toContain('GESHOUTET')
+    // another click starts a new megaphone
+    await w.find('.ml-shout').trigger('click')
+    expect(w.get('[data-testid=shout-megaphone]').element).not.toBe(first.element)
+    vi.advanceTimersByTime(1000)
     await w.vm.$nextTick()
+    expect(w.find('[data-testid=shout-megaphone]').exists()).toBe(false)
     expect(w.find('[role=status]').text()).toBe('')
     vi.useRealTimers()
   })
