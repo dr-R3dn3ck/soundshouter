@@ -337,6 +337,12 @@ pub async fn admin_state(_admin: Admin, handle: &State<PartyHandle>, rocket_conf
     let p = party.clone();
     let stored = rocket::tokio::task::spawn_blocking(move || p.secrets.stored()).await.unwrap_or_default();
     let spotify = party.provider.id() == "spotify";
+    // added playlists without a name (older versions): look them up once more
+    for p in party.saved_playlists().into_iter().filter(|p| p.name == p.uri) {
+        if let Ok(found) = party.provider.playlist(&p.uri).await {
+            if found.name != found.uri { party.learn_playlist(&found); }
+        }
+    }
     Ok(Json(AdminPartyState {
         provider: party.provider.id().into(),
         provider_label: party.provider.label().into(),

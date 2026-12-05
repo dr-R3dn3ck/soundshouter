@@ -30,6 +30,8 @@ pub struct SpotifyWeb {
     http: reqwest::Client,
     accounts: String,
     api: String,
+    /// open.spotify.com (oEmbed: names of playlists the Web API does not show)
+    web: String,
     /// client credentials token and when it expires
     app_token: Mutex<Option<(String, Instant)>>,
     user_token: Mutex<Option<(String, Instant)>>,
@@ -63,7 +65,11 @@ fn enc(s: &str) -> String {
 }
 
 impl SpotifyWeb {
-    pub fn new(secrets: Arc<Secrets>) -> Self { Self::with_urls(secrets, ACCOUNTS, API) }
+    pub fn new(secrets: Arc<Secrets>) -> Self {
+        let mut w = Self::with_urls(secrets, ACCOUNTS, API);
+        w.web = "https://open.spotify.com".into();
+        w
+    }
 
     /// With other base URLs (tests use a mock server).
     pub fn with_urls(secrets: Arc<Secrets>, accounts: &str, api: &str) -> Self {
@@ -71,6 +77,7 @@ impl SpotifyWeb {
             .connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(10))
             .build().expect("http client");
         SpotifyWeb { secrets, http, accounts: accounts.trim_end_matches('/').into(), api: api.trim_end_matches('/').into(),
+                     web: accounts.trim_end_matches('/').into(),
                      app_token: Mutex::new(None), user_token: Mutex::new(None) }
     }
 
@@ -268,11 +275,22 @@ impl SpotifyWeb {
         let uri = format!("spotify:playlist:{}", id);
         match self.get(&format!("/playlists/{}", id)).await {
             Ok(v) => Ok(parse_playlist(&v).unwrap_or(super::Playlist { uri: uri.clone(), name: uri, ..Default::default() })),
-            // private playlists cannot be read with the app token: keep the id
-            Err(ProviderError::NotFound) | Err(ProviderError::Failed(_)) =>
-                Ok(super::Playlist { uri: uri.clone(), name: uri.clone(), link: Some(format!("https://open.spotify.com/playlist/{}", id)), ..Default::default() }),
+            // Spotify's own mixes and private playlists cannot be read with the app
+            // token: the public oEmbed of the playlist page still has name and cover
+            Err(ProviderError::NotFound) | Err(ProviderError::Failed(_)) => {
+                let (name, image) = self.oembed(&id).await.unwrap_or((uri.clone(), None));
+                Ok(super::Playlist { uri: uri.clone(), name, image_url: image, link: Some(format!("https://open.spotify.com/playlist/{}", id)), ..Default::default() })
+            }
             Err(e) => Err(e),
         }
+    }
+
+    /// Name and cover of a playlist from the oEmbed of its page.
+    pub async fn oembed(&self, id: &str) -> Option<(String, Option<String>)> {
+        let url = format!("{}/oembed?url={}", self.web, enc(&format!("https://open.spotify.com/playlist/{}", id)));
+        let v: Value = self.http.get(url).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+        let title = v["title"].as_str().filter(|t| !t.is_empty())?.to_string();
+        Some((title, v["thumbnail_url"].as_str().map(str::to_string)))
     }
 
     async fn post_user(&self, path: &str, body: &Value) -> Result<Value, ProviderError> {
@@ -447,6 +465,12 @@ pub mod tests {
         Ok(Json(serde_json::json!({"items": [{"uri": "spotify:playlist:mine", "name": "Meine Party", "tracks": {"total": 12}}]})))
     }
 
+    #[get("/oembed?<url>")]
+    fn oembed(url: &str) -> Result<Json<Value>, rocket::http::Status> {
+        if url.ends_with("/playlist/mix1") { Ok(Json(serde_json::json!({"title": "Synthwave Mix", "thumbnail_url": "https://i/mix"}))) }
+        else { Err(rocket::http::Status::NotFound) }
+    }
+
     #[get("/v1/albums/<id>")]
     fn album(id: &str) -> Result<Json<Value>, rocket::http::Status> {
         if id != "al1" { return Err(rocket::http::Status::NotFound); }
@@ -490,7 +514,7 @@ pub mod tests {
         let seen = Arc::new(Seen::default());
         let port = crate::test_util::free_port();
         let figment = rocket::Config::figment().merge(("port", port)).merge(("address", "127.0.0.1")).merge(("log_level", "off"));
-        let rocket = rocket::custom(figment).manage(seen.clone()).mount("/", routes![token, search, search_playlists, my_playlists, album, artist, artist_albums, track, create, items]);
+        let rocket = rocket::custom(figment).manage(seen.clone()).mount("/", routes![token, oembed, search, search_playlists, my_playlists, album, artist, artist_albums, track, create, items]);
         rocket::tokio::spawn(async move { let _ = rocket.launch().await; });
         let base = format!("http://127.0.0.1:{}", port);
         for _ in 0..50 {
@@ -568,6 +592,8 @@ pub mod tests {
         assert_eq!((mine[0].uri.as_str(), mine[0].tracks), ("spotify:playlist:mine", Some(12)));
         let pasted = w.playlist("https://open.spotify.com/playlist/37i9dQZF1DX?si=abc").await.unwrap();
         assert_eq!(pasted.uri, "spotify:playlist:37i9dQZF1DX", "unknown to the mock: kept by id");
+        let mix = w.playlist("spotify:playlist:mix1").await.unwrap();
+        assert_eq!((mix.name.as_str(), mix.image_url.as_deref()), ("Synthwave Mix", Some("https://i/mix")), "name from oEmbed");
         assert!(w.playlist("https://example.com/x").await.is_err());
 
         // 150 songs: two requests of at most 100
