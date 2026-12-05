@@ -262,6 +262,7 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
           crate::party::api::admin_state, crate::party::api::set_credentials, crate::party::api::skip,
             crate::party::api::stop, crate::party::api::play, crate::party::api::restart_player,
             crate::party::api::playlists, crate::party::api::set_fallback, crate::party::api::settings,
+            crate::party::api::remove_saved_playlist,
           crate::party::api::remove_request, crate::party::api::clear_requests, crate::party::api::spotify_login,
           crate::party::api::spotify_callback_pasted, crate::party::api::spotify_logout, crate::party::api::export),
     components(schemas(Category, SubCategory, Sound, crate::db::models::Upload,
@@ -385,6 +386,7 @@ pub fn build_rocket_party(figment: rocket::figment::Figment, conf: Config, contr
             crate::party::api::admin_state, crate::party::api::set_credentials, crate::party::api::skip,
             crate::party::api::stop, crate::party::api::play, crate::party::api::restart_player,
             crate::party::api::playlists, crate::party::api::set_fallback, crate::party::api::settings,
+            crate::party::api::remove_saved_playlist,
             crate::party::api::remove_request, crate::party::api::clear_requests, crate::party::api::spotify_login,
             crate::party::api::spotify_callback_pasted, crate::party::api::spotify_logout, crate::party::api::export])
         .mount("/", routes![web_app])
@@ -650,7 +652,7 @@ mod tests {
                            "/api/v1/admin/check", "/api/v1/admin/leaderboard", "/api/v1/admin/leaderboard/{nick}",
                            "/api/v1/admin/mixer",
                            "/api/v1/admin/party", "/api/v1/admin/party/credentials", "/api/v1/admin/party/export", "/api/v1/admin/party/fallback",
-                           "/api/v1/admin/party/play", "/api/v1/admin/party/player/restart", "/api/v1/admin/party/playlists",
+                           "/api/v1/admin/party/play", "/api/v1/admin/party/player/restart", "/api/v1/admin/party/playlists", "/api/v1/admin/party/playlists/saved",
                            "/api/v1/admin/party/requests", "/api/v1/admin/party/requests/{id}", "/api/v1/admin/party/settings", "/api/v1/admin/party/skip",
                            "/api/v1/admin/party/spotify/account", "/api/v1/admin/party/spotify/callback", "/api/v1/admin/party/spotify/login",
                            "/api/v1/admin/party/stop",

@@ -300,6 +300,8 @@ pub struct AdminPartyState {
     pub can_export: bool,
     /// played when nobody requested anything
     pub fallback_playlist: Option<super::Playlist>,
+    /// playlists added for the fallback music (one of them is `fallback_playlist`)
+    pub saved_playlists: Vec<super::Playlist>,
     pub duck_percent: u8,
     pub max_open_per_nick: u32,
     /// an admin stopped the music
@@ -345,6 +347,7 @@ pub async fn admin_state(_admin: Admin, handle: &State<PartyHandle>, rocket_conf
         redirect_uri: spotify.then(|| redirect_uri(&party, rocket_conf)),
         can_export: spotify,
         fallback_playlist: party.fallback(),
+        saved_playlists: party.saved_playlists(),
         duck_percent: party.duck_percent(),
         max_open_per_nick: party.conf.max_open_per_nick,
         stopped: party.is_stopped(),
@@ -414,6 +417,9 @@ pub async fn playlists(_admin: Admin, handle: &State<PartyHandle>, q: Option<&st
 pub struct FallbackBody {
     /// playlist URI or link; empty = no fallback music
     pub playlist: String,
+    /// false: only add it to the list, do not play it (default true)
+    #[serde(default)]
+    pub activate: Option<bool>,
 }
 
 #[utoipa::path(put, path = "/api/v1/admin/party/fallback", request_body = FallbackBody,
@@ -429,11 +435,31 @@ pub async fn set_fallback(_admin: Admin, handle: &State<PartyHandle>, body: Json
         info!("party: fallback playlist removed by an admin");
         return Ok(Json(None));
     }
-    let p = party.provider.playlist(input).await
-        .map_err(|_| PartyError::Invalid("Das ist keine Playlist dieses Musikdienstes (URI oder Link einfügen).".into()))?;
+    // an added playlist is taken as it is, else the service looks it up
+    let saved = party.saved_playlists().into_iter().find(|p| p.uri == input);
+    let p = match saved {
+        Some(p) => p,
+        None => party.provider.playlist(input).await
+            .map_err(|_| PartyError::Invalid("Das ist keine Playlist dieses Musikdienstes (URI oder Link einfügen).".into()))?,
+    };
+    if body.activate == Some(false) {
+        info!("party: playlist {} ({}) added by an admin", p.name, p.uri);
+        party.save_playlist(p.clone());
+        return Ok(Json(Some(p)));
+    }
     info!("party: fallback playlist {} ({}) set by an admin", p.name, p.uri);
     party.set_fallback(Some(p.clone()));
     Ok(Json(Some(p)))
+}
+
+#[utoipa::path(delete, path = "/api/v1/admin/party/playlists/saved",
+    params(("uri" = String, Query, description = "playlist uri")),
+    responses((status = 204, description = "Forgotten (if it was active: no fallback music any more)"), (status = 401, description = "Wrong secret"),
+              (status = 404, description = "Not in the list")),
+    security(("admin_secret" = [])))]
+#[delete("/admin/party/playlists/saved?<uri>")]
+pub fn remove_saved_playlist(_admin: Admin, handle: &State<PartyHandle>, uri: &str) -> Result<Status, PartyError> {
+    if handle.get()?.remove_saved_playlist(uri) { Ok(Status::NoContent) } else { Err(PartyError::NotFound) }
 }
 
 #[derive(Deserialize, ToSchema, Debug)]
@@ -816,6 +842,24 @@ mod tests {
         let a: Value = c.get("/api/v1/admin/party").header(admin()).dispatch().into_json().unwrap();
         assert_eq!(a["fallback_playlist"]["uri"], "demo:playlist:chill");
         assert_eq!(put_fb("https://example.com").status(), Status::UnprocessableEntity);
+        // only added, not played
+        let r = c.put("/api/v1/admin/party/fallback").header(admin()).header(ContentType::JSON)
+            .body(r#"{"playlist": "demo:playlist:fuellmusik", "activate": false}"#).dispatch();
+        assert_eq!(r.status(), Status::Ok);
+        let a: Value = c.get("/api/v1/admin/party").header(admin()).dispatch().into_json().unwrap();
+        assert_eq!(a["fallback_playlist"]["uri"], "demo:playlist:chill");
+        assert_eq!(a["saved_playlists"].as_array().unwrap().len(), 2);
+        assert_eq!(c.delete("/api/v1/admin/party/playlists/saved?uri=demo:playlist:fuellmusik").header(admin()).dispatch().status(), Status::NoContent);
+        // both are remembered; one is active; forgetting the active one stops the fallback
+        put_fb("demo:playlist:party");
+        let a: Value = c.get("/api/v1/admin/party").header(admin()).dispatch().into_json().unwrap();
+        let uris: Vec<&str> = a["saved_playlists"].as_array().unwrap().iter().map(|p| p["uri"].as_str().unwrap()).collect();
+        assert_eq!((uris, a["fallback_playlist"]["uri"].as_str()), (vec!["demo:playlist:chill", "demo:playlist:party"], Some("demo:playlist:party")));
+        assert_eq!(put_fb("demo:playlist:chill").into_json::<Value>().unwrap()["name"], "Chillout im Keller", "taken from the list");
+        assert_eq!(c.delete("/api/v1/admin/party/playlists/saved?uri=demo:playlist:chill").header(admin()).dispatch().status(), Status::NoContent);
+        let a: Value = c.get("/api/v1/admin/party").header(admin()).dispatch().into_json().unwrap();
+        assert_eq!((a["fallback_playlist"].clone(), a["saved_playlists"].as_array().unwrap().len()), (Value::Null, 1));
+        assert_eq!(c.delete("/api/v1/admin/party/playlists/saved?uri=demo:playlist:x").header(admin()).dispatch().status(), Status::NotFound);
         assert_eq!(put_fb("").into_json::<Value>().unwrap(), Value::Null);
 
         // stop and start the music

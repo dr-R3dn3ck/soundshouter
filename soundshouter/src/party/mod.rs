@@ -218,6 +218,8 @@ pub struct Party {
     duck: std::sync::atomic::AtomicU8,
     /// fallback playlist chosen by an admin (or from the config)
     fallback: Mutex<Option<Playlist>>,
+    /// playlists the admins have added for the fallback music (one of them is active)
+    saved_playlists: Mutex<Vec<Playlist>>,
     /// downvotes that vote a song out (0 = off)
     downvote_threshold: std::sync::atomic::AtomicU32,
     /// without requests and fallback the service may play on by itself (Spotify autoplay)
@@ -230,6 +232,8 @@ pub struct Party {
 #[derive(Serialize, Deserialize, Debug, Default)]
 struct Settings {
     fallback: Option<Playlist>,
+    #[serde(default)]
+    saved_playlists: Vec<Playlist>,
     #[serde(default)]
     downvote_threshold: Option<u32>,
     #[serde(default)]
@@ -251,6 +255,7 @@ impl Party {
             stopped: std::sync::atomic::AtomicBool::new(false),
             music: std::sync::atomic::AtomicI16::new(-1),
             duck: std::sync::atomic::AtomicU8::new(conf.duck_percent.min(100)),
+            saved_playlists: Mutex::new(Vec::new()),
             fallback: Mutex::new(conf.fallback_playlist.as_deref().map(str::trim).filter(|f| !f.is_empty())
                 .map(|uri| Playlist { uri: uri.to_string(), name: uri.to_string(), ..Default::default() })),
             settings_path: std::sync::OnceLock::new(),
@@ -299,6 +304,7 @@ impl Party {
             match serde_json::from_str::<Settings>(&text) {
                 Ok(s) => {
                     if s.fallback.is_some() { *self.fallback.lock().unwrap() = s.fallback; }
+                    *self.saved_playlists.lock().unwrap() = s.saved_playlists;
                     if let Some(t) = s.downvote_threshold { self.downvote_threshold.store(t, std::sync::atomic::Ordering::Relaxed); }
                     if let Some(a) = s.autoplay { self.autoplay.store(a, std::sync::atomic::Ordering::Relaxed); }
                 }
@@ -312,14 +318,51 @@ impl Party {
 
     fn save_settings(&self) {
         if let Some(path) = self.settings_path.get() {
-            let s = Settings { fallback: self.fallback(), downvote_threshold: Some(self.downvote_threshold()), autoplay: Some(self.autoplay()) };
+            let s = Settings { fallback: self.fallback(), saved_playlists: self.saved_playlists(), downvote_threshold: Some(self.downvote_threshold()), autoplay: Some(self.autoplay()) };
             let text = serde_json::to_string_pretty(&s).unwrap_or_default();
             if let Err(e) = std::fs::write(path, text) { log::warn!("{}: {}", path.display(), e); }
         }
     }
 
-    /// Sets (or clears) the fallback playlist; the engine plays it at once if no request plays.
+    /// The added playlists; the active fallback is always among them.
+    pub fn saved_playlists(&self) -> Vec<Playlist> {
+        let mut list = self.saved_playlists.lock().unwrap().clone();
+        if let Some(f) = self.fallback() { if !list.iter().any(|p| p.uri == f.uri) { list.insert(0, f); } }
+        list
+    }
+
+    /// Adds a playlist to the list without playing it.
+    pub fn save_playlist(&self, p: Playlist) {
+        {
+            let mut list = self.saved_playlists.lock().unwrap();
+            if !list.iter().any(|x| x.uri == p.uri) { list.push(p); }
+        }
+        self.save_settings();
+    }
+
+    /// Forgets an added playlist; if it was active there is no fallback music any more.
+    pub fn remove_saved_playlist(&self, uri: &str) -> bool {
+        let removed = {
+            let mut list = self.saved_playlists.lock().unwrap();
+            let before = list.len();
+            list.retain(|p| p.uri != uri);
+            before != list.len()
+        };
+        let was_active = self.fallback().is_some_and(|f| f.uri == uri);
+        if was_active { self.set_fallback(None); } else { self.save_settings(); }
+        removed || was_active
+    }
+
+    /// Sets (or clears) the fallback playlist (and remembers it in the list); the engine
+    /// plays it at once if no request plays.
     pub fn set_fallback(&self, p: Option<Playlist>) {
+        if let Some(pl) = &p {
+            let mut list = self.saved_playlists.lock().unwrap();
+            match list.iter_mut().find(|x| x.uri == pl.uri) {
+                Some(x) => *x = pl.clone(),
+                None => list.push(pl.clone()),
+            }
+        }
         *self.fallback.lock().unwrap() = p;
         self.save_settings();
         self.command(engine::Command::Fallback);
