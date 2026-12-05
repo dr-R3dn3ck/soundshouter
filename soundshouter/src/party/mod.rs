@@ -220,6 +220,8 @@ pub struct Party {
     fallback: Mutex<Option<Playlist>>,
     /// downvotes that vote a song out (0 = off)
     downvote_threshold: std::sync::atomic::AtomicU32,
+    /// without requests and fallback the service may play on by itself (Spotify autoplay)
+    autoplay: std::sync::atomic::AtomicBool,
     /// where admin settings (fallback playlist) are kept; none in tests
     settings_path: std::sync::OnceLock<std::path::PathBuf>,
 }
@@ -230,6 +232,8 @@ struct Settings {
     fallback: Option<Playlist>,
     #[serde(default)]
     downvote_threshold: Option<u32>,
+    #[serde(default)]
+    autoplay: Option<bool>,
 }
 
 impl Party {
@@ -251,6 +255,7 @@ impl Party {
                 .map(|uri| Playlist { uri: uri.to_string(), name: uri.to_string(), ..Default::default() })),
             settings_path: std::sync::OnceLock::new(),
             downvote_threshold: std::sync::atomic::AtomicU32::new(conf.downvote_threshold),
+            autoplay: std::sync::atomic::AtomicBool::new(conf.autoplay),
             conf,
         }
     }
@@ -295,6 +300,7 @@ impl Party {
                 Ok(s) => {
                     if s.fallback.is_some() { *self.fallback.lock().unwrap() = s.fallback; }
                     if let Some(t) = s.downvote_threshold { self.downvote_threshold.store(t, std::sync::atomic::Ordering::Relaxed); }
+                    if let Some(a) = s.autoplay { self.autoplay.store(a, std::sync::atomic::Ordering::Relaxed); }
                 }
                 Err(e) => log::warn!("{}: {}", path.display(), e),
             }
@@ -306,7 +312,7 @@ impl Party {
 
     fn save_settings(&self) {
         if let Some(path) = self.settings_path.get() {
-            let s = Settings { fallback: self.fallback(), downvote_threshold: Some(self.downvote_threshold()) };
+            let s = Settings { fallback: self.fallback(), downvote_threshold: Some(self.downvote_threshold()), autoplay: Some(self.autoplay()) };
             let text = serde_json::to_string_pretty(&s).unwrap_or_default();
             if let Err(e) = std::fs::write(path, text) { log::warn!("{}: {}", path.display(), e); }
         }
@@ -317,6 +323,13 @@ impl Party {
         *self.fallback.lock().unwrap() = p;
         self.save_settings();
         self.command(engine::Command::Fallback);
+    }
+
+    pub fn autoplay(&self) -> bool { self.autoplay.load(std::sync::atomic::Ordering::Relaxed) }
+
+    pub fn set_autoplay(&self, on: bool) {
+        self.autoplay.store(on, std::sync::atomic::Ordering::Relaxed);
+        self.save_settings();
     }
 
     pub fn downvote_threshold(&self) -> u32 { self.downvote_threshold.load(std::sync::atomic::Ordering::Relaxed) }

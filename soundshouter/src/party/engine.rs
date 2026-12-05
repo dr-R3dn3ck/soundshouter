@@ -72,6 +72,8 @@ const FADE_OUT: Duration = Duration::from_secs(5);
 pub const MIN_PLAY_MS: u32 = 120_000;
 /// ... over this time, and the next one starts.
 const VOTE_OUT_FADE: Duration = Duration::from_secs(4);
+/// Without autoplay, what starts this long after the last request ended is paused.
+const AUTOPLAY_WINDOW: Duration = Duration::from_secs(20);
 
 pub struct Engine {
     party: Arc<Party>,
@@ -97,6 +99,8 @@ pub struct Engine {
     pub vote_out_fade: Duration,
     /// a voted out song plays at least this long
     pub min_play_ms: u32,
+    /// the last request ended (for pausing the autoplay of the service)
+    request_ended: Option<Instant>,
     /// music is lowered for a sound
     ducking: bool,
     quiet_since: Option<Instant>,
@@ -113,7 +117,7 @@ impl Engine {
         let pool = Pool::builder().max_size(2)
             .connection_customizer(Box::new(crate::db::SqliteCustomizer))
             .build_unchecked(ConnectionManager::<SqliteConnection>::new(db_uri));
-        Engine { party, control, events, pool, current: None, foreign_uri: None, paused_by_us: false, resume_needed: false, resume_candidate: None, fade_started: None, faded: false, fade: FADE_OUT, vote_out: None, vote_out_fade: VOTE_OUT_FADE, min_play_ms: MIN_PLAY_MS,
+        Engine { party, control, events, pool, current: None, foreign_uri: None, paused_by_us: false, resume_needed: false, resume_candidate: None, fade_started: None, faded: false, fade: FADE_OUT, vote_out: None, vote_out_fade: VOTE_OUT_FADE, min_play_ms: MIN_PLAY_MS, request_ended: None,
                  ducking: false, quiet_since: None, applied: None, fallback_due: true, retry_at: None,
                  status_at: None, status: ProviderStatus::default() }
     }
@@ -238,6 +242,9 @@ impl Engine {
                     if self.next().await.is_none() {
                         let _ = provider.pause().await;
                         self.fallback_due = true;
+                self.request_ended = Some(Instant::now());
+                    self.request_ended = Some(Instant::now());
+                        self.request_ended = Some(Instant::now());
                     }
                 }
                 None => {
@@ -284,6 +291,8 @@ impl Engine {
                     self.changed("queue");
                     force_next = true;
                     self.fallback_due = true;
+                self.request_ended = Some(Instant::now());
+                    self.request_ended = Some(Instant::now());
                     pb = provider.playback().await.unwrap_or(pb);
                 }
                 Some(_) => {}
@@ -312,6 +321,7 @@ impl Engine {
                 self.changed("queue");
                 force_next = true;
                 self.fallback_due = true;
+                self.request_ended = Some(Instant::now());
             }
         }
 
@@ -347,6 +357,17 @@ impl Engine {
                         }
                     }
                 }
+            } else if !self.party.autoplay() && self.party.fallback().is_none() && self.request_ended.is_some() {
+                // "Stille": what the service plays on its own after the last request
+                // (Spotify autoplay) is paused
+                if pb.as_ref().is_some_and(|p| p.playing) {
+                    info!("party: queue is empty, no fallback: pausing the autoplay of the service");
+                    let _ = provider.pause().await;
+                    self.request_ended = None;
+                } else if self.request_ended.is_some_and(|t| t.elapsed() > AUTOPLAY_WINDOW) {
+                    self.request_ended = None;
+                }
+                self.fallback_due = false;
             } else if self.fallback_due && pb.as_ref().is_none_or(|p| !p.playing) {
                 if let Some(fb) = self.party.fallback().map(|p| p.uri) {
                     match provider.play(&fb).await {
@@ -683,6 +704,34 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(250)).await;
         s.engine.tick().await;
         assert!(calls(&s).iter().all(|c| !c.starts_with("play")));
+    }
+
+    #[rocket::async_test]
+    async fn without_autoplay_the_music_stops_after_the_last_request() {
+        let mut s = setup(None);
+        s.party.set_autoplay(false);
+        request(&s, 1, "Anna");
+        s.engine.tick().await;
+        s.engine.tick().await;
+        calls(&s);
+        s.demo.finish_song();
+        s.engine.tick().await;
+        // the service starts something on its own (autoplay)
+        s.demo.play("demo:track:09").await.unwrap();
+        calls(&s);
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["pause"]);
+        // with autoplay it keeps playing
+        s.party.set_autoplay(true);
+        request(&s, 2, "Ben");
+        s.engine.tick().await;
+        s.engine.tick().await;
+        s.demo.finish_song();
+        s.engine.tick().await;
+        s.demo.play("demo:track:09").await.unwrap();
+        calls(&s);
+        s.engine.tick().await;
+        assert!(calls(&s).is_empty());
     }
 
     #[rocket::async_test]

@@ -63,6 +63,10 @@ pub struct Party {
     /// two minutes (0 = no voting out); admins can change it in the web app
     #[serde(default = "Party::default_downvotes")]
     pub(crate) downvote_threshold: u32,
+    /// without requests and fallback playlist the service may play similar songs by
+    /// itself (Spotify autoplay); false = silence after the last request
+    #[serde(default = "Party::default_true")]
+    pub(crate) autoplay: bool,
     /// played when nobody has requested anything (e.g. "spotify:playlist:..."); empty = silence
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) fallback_playlist: Option<String>,

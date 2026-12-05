@@ -306,6 +306,8 @@ pub struct AdminPartyState {
     pub stopped: bool,
     /// downvotes that vote a song out (0 = off)
     pub downvote_threshold: u32,
+    /// the service may play on by itself without requests and fallback
+    pub autoplay: bool,
     /// the Soloist process soundshouter runs (Spotify with `soloist_start`)
     pub player: Option<super::soloist_proc::PlayerProcess>,
 }
@@ -347,6 +349,7 @@ pub async fn admin_state(_admin: Admin, handle: &State<PartyHandle>, rocket_conf
         max_open_per_nick: party.conf.max_open_per_nick,
         stopped: party.is_stopped(),
         downvote_threshold: party.downvote_threshold(),
+        autoplay: party.autoplay(),
         player: party.provider.player_process(),
     }))
 }
@@ -437,6 +440,8 @@ pub async fn set_fallback(_admin: Admin, handle: &State<PartyHandle>, body: Json
 pub struct PartySettings {
     /// downvotes that vote a song out (0 = off, max. 100)
     pub downvote_threshold: Option<u32>,
+    /// without requests and fallback the service plays on by itself (Spotify autoplay)
+    pub autoplay: Option<bool>,
 }
 
 #[utoipa::path(put, path = "/api/v1/admin/party/settings", request_body = PartySettings,
@@ -451,6 +456,7 @@ pub fn settings(_admin: Admin, handle: &State<PartyHandle>, body: Json<PartySett
         party.set_downvote_threshold(t);
         events.party("status");
     }
+    if let Some(a) = body.autoplay { party.set_autoplay(a); }
     Ok(Status::NoContent)
 }
 
@@ -785,6 +791,10 @@ mod tests {
         assert_eq!(c.put("/api/v1/admin/party/settings").header(admin()).header(ContentType::JSON)
             .body(r#"{"downvote_threshold": 2}"#).dispatch().status(), Status::NoContent);
         assert_eq!(state(&c, "")["downvote_threshold"], 2);
+        assert_eq!(c.put("/api/v1/admin/party/settings").header(admin()).header(ContentType::JSON)
+            .body(r#"{"autoplay": false}"#).dispatch().status(), Status::NoContent);
+        let a: Value = c.get("/api/v1/admin/party").header(admin()).dispatch().into_json().unwrap();
+        assert_eq!((a["autoplay"].as_bool(), a["downvote_threshold"].as_u64()), (Some(false), Some(2)));
         let (_, w) = wish(&c, "demo:track:07", "Finn");
         let wid = w["id"].as_i64().unwrap();
         let down = |n: &str| c.post(format!("/api/v1/party/requests/{}/downvote", wid)).header(nick(n)).dispatch();
