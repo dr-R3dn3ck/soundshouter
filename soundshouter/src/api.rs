@@ -143,8 +143,9 @@ async fn play(id: u32, queue: &rocket::State<QueuePublisher>, db: Db, nick: crat
     }
     queue.publish(id).await
         .map_err(|e| AppError::QueueError(format!("could not queue sound {}: {}", id, e)))?;
+    // count first: browsers reload the leaderboard when the event arrives
+    crate::leaderboard::count_shout(&db, limiter, ip, nick.clone()).await;
     crate::events::announce(&db, events, limiter, ip, id, &nick, "shout").await;
-    crate::leaderboard::count_shout(&db, limiter, ip, nick).await;
     Ok(id.into())
 }
 

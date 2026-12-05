@@ -62,6 +62,7 @@ pub fn clean_nick(raw: &str) -> Option<String> {
 }
 
 /// Request guard: the nickname from `X-Nick`, `None` if missing or invalid.
+#[derive(Clone)]
 pub struct Nick(pub Option<String>);
 
 #[rocket::async_trait]
