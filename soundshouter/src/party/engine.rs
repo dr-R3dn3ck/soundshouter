@@ -64,6 +64,8 @@ const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// The music comes back up after the sounds have been quiet this long.
 const UNDUCK_AFTER: Duration = Duration::from_millis(700);
 const STATUS_EVERY: Duration = Duration::from_secs(5);
+/// "Musik stoppen" fades the music out over this time before it pauses.
+const FADE_OUT: Duration = Duration::from_secs(5);
 
 pub struct Engine {
     party: Arc<Party>,
@@ -78,6 +80,11 @@ pub struct Engine {
     resume_needed: bool,
     /// request marked as playing when the engine started
     resume_candidate: Option<store::Entry>,
+    /// "Musik stoppen": fading out since, then paused at volume 0
+    fade_started: Option<Instant>,
+    faded: bool,
+    /// how long the music fades out before it stops
+    pub fade: Duration,
     /// music is lowered for a sound
     ducking: bool,
     quiet_since: Option<Instant>,
@@ -94,7 +101,7 @@ impl Engine {
         let pool = Pool::builder().max_size(2)
             .connection_customizer(Box::new(crate::db::SqliteCustomizer))
             .build_unchecked(ConnectionManager::<SqliteConnection>::new(db_uri));
-        Engine { party, control, events, pool, current: None, foreign_uri: None, paused_by_us: false, resume_needed: false, resume_candidate: None,
+        Engine { party, control, events, pool, current: None, foreign_uri: None, paused_by_us: false, resume_needed: false, resume_candidate: None, fade_started: None, faded: false, fade: FADE_OUT,
                  ducking: false, quiet_since: None, applied: None, fallback_due: true, retry_at: None,
                  status_at: None, status: ProviderStatus::default() }
     }
@@ -146,9 +153,17 @@ impl Engine {
             self.status_at = Some(Instant::now());
         }
 
-        // admin pause of soundshouter, or the music stopped in Admin > Party
-        if self.control.is_paused() || self.party.is_stopped() {
+        // admin pause of soundshouter (at once), or the music stopped in Admin > Party
+        // (faded out first: `duck` lowers the volume, then it pauses)
+        let stopped = self.party.is_stopped();
+        if !stopped { self.fade_started = None; }
+        if self.control.is_paused() || stopped {
             if !self.paused_by_us {
+                if stopped && !self.control.is_paused() && !self.faded && self.party.now.lock().unwrap().playing {
+                    let t = *self.fade_started.get_or_insert_with(Instant::now);
+                    if t.elapsed() < self.fade { return; }
+                    self.faded = true;
+                }
                 self.paused_by_us = true;
                 self.resume_needed = self.party.now.lock().unwrap().playing;
                 if self.resume_needed {
@@ -160,6 +175,11 @@ impl Engine {
         }
         if self.paused_by_us {
             self.paused_by_us = false;
+            if self.faded {
+                // back to the mixer volume before the music comes back
+                self.faded = false;
+                self.apply_volume().await;
+            }
             if self.resume_needed || self.current.is_some() {
                 if let Err(e) = provider.resume().await { warn!("party: resume: {}", e); }
             }
@@ -312,7 +332,7 @@ impl Engine {
     /// and raised again a moment after the sounds are quiet. Runs every 200 ms; only
     /// changes are sent to the player.
     pub async fn duck(&mut self) {
-        let Some(music) = self.party.music_volume() else { return }; // level not known yet
+        if self.party.music_volume().is_none() { return } // level not known yet
         let percent = self.party.duck_percent();
         let sound = self.control.playing() > 0;
         if sound && percent < 100 {
@@ -325,9 +345,22 @@ impl Engine {
                 self.quiet_since = None;
             }
         }
-        let mut target = music as u32 * self.control.master() as u32 / 100;
-        if self.ducking { target = target * percent as u32 / 100; }
-        let target = target as u8;
+        self.apply_volume().await;
+    }
+
+    /// Sends the volume to the player if it changed: level × main volume × ducking × fade.
+    async fn apply_volume(&mut self) {
+        let Some(music) = self.party.music_volume() else { return };
+        let mut target = music as f32 * self.control.master() as f32 / 100.0;
+        if self.ducking { target = target * self.party.duck_percent() as f32 / 100.0; }
+        if self.faded {
+            target = 0.0;
+        } else if let Some(t) = self.fade_started {
+            let left = 1.0 - t.elapsed().as_secs_f32() / self.fade.as_secs_f32().max(0.001);
+            if left <= 0.0 { self.party.wake.notify_one(); } // faded out: the tick pauses now
+            target *= left.max(0.0);
+        }
+        let target = target.round() as u8;
         if self.applied != Some(target) {
             match self.party.provider.set_volume(target).await {
                 Ok(()) => self.applied = Some(target),
@@ -450,6 +483,7 @@ mod tests {
     #[rocket::async_test]
     async fn admins_stop_and_start_the_music() {
         let mut s = setup(Some("demo:playlist:party"));
+        s.engine.fade = Duration::ZERO;
         s.engine.tick().await;
         assert_eq!(calls(&s), ["play demo:playlist:party"]);
         s.engine.tick().await;
@@ -466,13 +500,14 @@ mod tests {
         // start: the paused music resumes, the request follows at the next song change
         s.party.set_stopped(false);
         s.engine.tick().await;
-        assert_eq!(calls(&s), ["resume"]);
+        assert_eq!(calls(&s), ["volume 80", "resume"], "faded out (at once): volume back first");
         s.demo.finish_song();
         s.engine.tick().await;
         assert_eq!(calls(&s), ["play demo:track:04"]);
 
         // stopped while nothing plays: start plays the next request right away
         let mut s = setup(None);
+        s.engine.fade = Duration::ZERO;
         s.party.set_stopped(true);
         s.engine.tick().await;
         request(&s, 6, "Ben");
@@ -481,6 +516,53 @@ mod tests {
         s.party.set_stopped(false);
         s.engine.tick().await;
         assert_eq!(calls(&s), ["play demo:track:06"]);
+    }
+
+    #[rocket::async_test]
+    async fn stopping_fades_the_music_out_first() {
+        let mut s = setup(None);
+        s.engine.fade = Duration::from_millis(400);
+        request(&s, 1, "Anna");
+        s.engine.tick().await;
+        s.engine.tick().await; // volume 80 known
+        s.engine.duck().await;
+        calls(&s);
+
+        s.party.set_stopped(true);
+        s.engine.tick().await; // starts the fade, no pause yet
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        s.engine.duck().await;
+        let c = calls(&s);
+        assert_eq!(c.len(), 1, "{:?}", c);
+        let v: u32 = c[0].strip_prefix("volume ").unwrap().parse().unwrap();
+        assert!((20..=60).contains(&v), "half way down: {}", v);
+        s.engine.tick().await;
+        assert!(calls(&s).is_empty(), "still fading");
+
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        s.engine.duck().await;
+        assert_eq!(calls(&s), ["volume 0"]);
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["pause"]);
+        s.engine.duck().await;
+        assert!(calls(&s).is_empty(), "stays at 0 while stopped");
+
+        // start: the volume comes back before the music
+        s.party.set_stopped(false);
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["volume 80", "resume"]);
+
+        // started again while fading: nothing pauses, the volume returns
+        s.party.set_stopped(true);
+        s.engine.tick().await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        s.engine.duck().await;
+        s.party.set_stopped(false);
+        s.engine.tick().await;
+        s.engine.duck().await;
+        let c = calls(&s);
+        assert_eq!(c.last().map(String::as_str), Some("volume 80"), "{:?}", c);
+        assert!(!c.contains(&"pause".to_string()));
     }
 
     #[rocket::async_test]
