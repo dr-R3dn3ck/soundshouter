@@ -6,7 +6,7 @@ import { initFlowbite } from 'flowbite'
 import { createTapCounter } from '../js/treff.js'
 import { nick } from '../js/nick.js'
 import { REPO_URL } from '../js/links.js'
-import { TICKER_FILLER, onLiveEvent, createTickerEngine } from '../js/live.js'
+import { tickerLines, onLiveEvent, createTickerEngine } from '../js/live.js'
 
 // --- Import images ---
 import image1 from '../assets/shouting-gamer.svg'
@@ -156,7 +156,7 @@ onUnmounted(() => {
 <template>
   <div ref="tickerBox" class="ml-ticker h-8 box-border hidden md:flex items-center relative" aria-hidden="true" data-testid="ticker">
     <div class="ml-ticker__track" :class="{ 'ml-ticker__track--dim': runs.length }" data-testid="ticker-filler">
-      <span v-for="(line, i) in [...TICKER_FILLER, ...TICKER_FILLER]" :key="i">+++ {{ line }}</span>
+      <span v-for="(line, i) in [...tickerLines, ...tickerLines]" :key="i">+++ {{ line }}</span>
     </div>
     <span v-for="run in runs" :key="run.id" :data-run="run.id" class="ml-ticker__run"
       :ref="el => startRun(el, run)">+++ {{ run.text }} +++</span>

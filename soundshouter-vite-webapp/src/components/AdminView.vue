@@ -8,6 +8,7 @@ import AdminCategories from './AdminCategories.vue'
 import AdminServer from './AdminServer.vue'
 import AdminParty from './AdminParty.vue'
 import AdminMixer from './AdminMixer.vue'
+import AdminTicker from './AdminTicker.vue'
 import { partyEnabled } from '../js/party.js'
 import { ADMIN_SECRET_KEY, ADMIN_HEADER, setAdminSecret, askForNotifications, pendingUploads } from '../js/admin.js'
 import { categoryOptions, subcategoryOptions } from '../js/combo.js'
@@ -178,6 +179,7 @@ const fmt = s => (Math.round(s * 100) / 100).toFixed(2)
             </div>
             <AdminServer :headers="headers" />
             <AdminMixer :headers="headers" />
+            <AdminTicker :headers="headers" />
             <div class="mt-4 flex flex-wrap gap-2" role="tablist" aria-label="Admin">
                 <button type="button" role="tab" :aria-selected="tab === 'pending' ? 'true' : 'false'" @click="tab = 'pending'"
                     class="min-h-11 px-4 rounded-md border-2 font-bold" :class="tab === 'pending' ? 'bg-magenta text-on-accent border-magenta' : 'border-line-strong text-ink hover:border-cyan'">

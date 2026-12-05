@@ -160,7 +160,7 @@ import PartyView from './components/PartyView.vue'
 import AdminDock from './components/AdminDock.vue'
 import { adminSecret, pendingUploads, adminNotice, onUploadsEvent } from './js/admin.js'
 import { checkParty, partyChanged, partyEnabled, partyVersion, refreshPartyNow } from './js/party.js'
-import { connectLive, pushEvent, toast } from './js/live.js'
+import { connectLive, pushEvent, toast, loadTicker, setTickerLines } from './js/live.js'
 import { markEggPending, clearEggPending, eggWasPending } from './js/update.js'
 import { boardChanged } from './js/leaderboard.js'
 import { paused, liveConnected, loadFailed, errorNotice, loadStatus } from './js/status.js'
@@ -312,6 +312,7 @@ onMounted(() => {
       onControl: c => { paused.value = !!c.paused },
       onParty: () => partyChanged(),
       onUploads: ev => onUploadsEvent(ev),
+      onTicker: t => setTickerLines(t && t.lines),
       onState: up => {
         // back online after a failed load: fetch the lists again
         if (up && (loadFailed.value || liveConnected.value === false)) reloadAll()
@@ -319,6 +320,7 @@ onMounted(() => {
       },
     })
   loadStatus(axios)
+  loadTicker(axios)
   checkParty(axios).then(on => { if (on) refreshPartyNow(axios) })
 
   

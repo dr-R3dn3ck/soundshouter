@@ -619,3 +619,28 @@ describe('playlists without a title', () => {
     expect(row.text()).not.toContain('spotify:playlist')
   })
 })
+
+import AdminTicker from '../src/components/AdminTicker.vue'
+import { tickerLines, setTickerLines, TICKER_FILLER } from '../src/js/live.js'
+
+describe('ticker texts', () => {
+  it('admins change them, the defaults come back with an empty list', async () => {
+    const headers = () => ({ 'X-Admin-Secret': 's' })
+    const w = mount(AdminTicker, { props: { headers } })
+    await flushPromises()
+    expect(w.get('#ticker-lines').element.value).toBe(TICKER_FILLER.join('\n'))
+    axios.put.mockResolvedValueOnce({ data: { lines: ['Bier ist kalt', 'Pizza um 22 Uhr'] } })
+    await w.get('#ticker-lines').setValue('Bier ist kalt\n\n  Pizza um 22 Uhr  ')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(axios.put).toHaveBeenCalledWith('/api/v1/admin/ticker', { lines: ['Bier ist kalt', 'Pizza um 22 Uhr'] }, { headers: headers() })
+    expect(tickerLines.value).toEqual(['Bier ist kalt', 'Pizza um 22 Uhr'])
+    axios.put.mockResolvedValueOnce({ data: { lines: TICKER_FILLER } })
+    await w.findAll('button').find(b => b.text() === 'Standardtexte').trigger('click')
+    await flushPromises()
+    expect(axios.put).toHaveBeenLastCalledWith('/api/v1/admin/ticker', { lines: [] }, { headers: headers() })
+    expect(tickerLines.value).toEqual(TICKER_FILLER)
+    setTickerLines([]) // ignored
+    expect(tickerLines.value).toEqual(TICKER_FILLER)
+  })
+})
