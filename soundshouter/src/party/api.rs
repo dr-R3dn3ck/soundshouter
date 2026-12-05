@@ -250,7 +250,8 @@ pub struct AdminPartyState {
     /// redirect URI to register in the Spotify developer app
     pub redirect_uri: Option<String>,
     pub can_export: bool,
-    pub fallback_playlist: Option<String>,
+    /// played when nobody requested anything
+    pub fallback_playlist: Option<super::Playlist>,
     pub duck_percent: u8,
     pub max_open_per_nick: u32,
     /// an admin stopped the music
@@ -291,7 +292,7 @@ pub async fn admin_state(_admin: Admin, handle: &State<PartyHandle>, rocket_conf
         credentials: credentials_for(party.provider.id()),
         redirect_uri: spotify.then(|| redirect_uri(&party, rocket_conf)),
         can_export: spotify,
-        fallback_playlist: party.conf.fallback_playlist.clone(),
+        fallback_playlist: party.fallback(),
         duck_percent: party.duck_percent(),
         max_open_per_nick: party.conf.max_open_per_nick,
         stopped: party.is_stopped(),
@@ -341,6 +342,44 @@ pub async fn set_credentials(_admin: Admin, handle: &State<PartyHandle>,
 pub fn skip(_admin: Admin, handle: &State<PartyHandle>) -> Result<Status, PartyError> {
     handle.get()?.command(Command::Skip);
     Ok(Status::NoContent)
+}
+
+#[utoipa::path(get, path = "/api/v1/admin/party/playlists",
+    params(("q" = Option<String>, Query, description = "search text; without: the playlists of the connected account")),
+    responses((status = OK, description = "Playlists for the fallback music", body = [super::Playlist]), (status = 401, description = "Wrong secret"),
+              (status = 503, description = "No account connected / credentials missing")),
+    security(("admin_secret" = [])))]
+#[get("/admin/party/playlists?<q>")]
+pub async fn playlists(_admin: Admin, handle: &State<PartyHandle>, q: Option<&str>) -> Result<Json<Vec<super::Playlist>>, PartyError> {
+    let party = handle.get()?;
+    let q = q.map(|q| super::clip(q, 100));
+    Ok(Json(party.provider.playlists(q.as_deref()).await?))
+}
+
+#[derive(Deserialize, ToSchema, Debug)]
+pub struct FallbackBody {
+    /// playlist URI or link; empty = no fallback music
+    pub playlist: String,
+}
+
+#[utoipa::path(put, path = "/api/v1/admin/party/fallback", request_body = FallbackBody,
+    responses((status = OK, description = "Fallback playlist set (plays at once if no request plays); null = none", body = Option<super::Playlist>),
+              (status = 401, description = "Wrong secret"), (status = 422, description = "Not a playlist of this music service")),
+    security(("admin_secret" = [])))]
+#[put("/admin/party/fallback", data = "<body>")]
+pub async fn set_fallback(_admin: Admin, handle: &State<PartyHandle>, body: Json<FallbackBody>) -> Result<Json<Option<super::Playlist>>, PartyError> {
+    let party = handle.get()?;
+    let input = body.playlist.trim();
+    if input.is_empty() {
+        party.set_fallback(None);
+        info!("party: fallback playlist removed by an admin");
+        return Ok(Json(None));
+    }
+    let p = party.provider.playlist(input).await
+        .map_err(|_| PartyError::Invalid("Das ist keine Playlist dieses Musikdienstes (URI oder Link einfügen).".into()))?;
+    info!("party: fallback playlist {} ({}) set by an admin", p.name, p.uri);
+    party.set_fallback(Some(p.clone()));
+    Ok(Json(Some(p)))
 }
 
 #[utoipa::path(post, path = "/api/v1/admin/party/stop",
@@ -663,6 +702,19 @@ mod tests {
         assert_eq!((m["music"].as_u64(), m["duck"].as_u64()), (Some(55), Some(20)));
         let a: Value = c.get("/api/v1/admin/party").header(admin()).dispatch().into_json().unwrap();
         assert_eq!(a["duck_percent"], 20);
+
+        // fallback playlist: list, choose, clear
+        let lists: Value = c.get("/api/v1/admin/party/playlists?q=keller").header(admin()).dispatch().into_json().unwrap();
+        assert_eq!(lists[0]["uri"], "demo:playlist:chill");
+        let put_fb = |p: &str| c.put("/api/v1/admin/party/fallback").header(admin()).header(ContentType::JSON)
+            .body(serde_json::json!({ "playlist": p }).to_string()).dispatch();
+        let r = put_fb("demo:playlist:chill");
+        assert_eq!(r.status(), Status::Ok);
+        assert_eq!(r.into_json::<Value>().unwrap()["name"], "Chillout im Keller");
+        let a: Value = c.get("/api/v1/admin/party").header(admin()).dispatch().into_json().unwrap();
+        assert_eq!(a["fallback_playlist"]["uri"], "demo:playlist:chill");
+        assert_eq!(put_fb("https://example.com").status(), Status::UnprocessableEntity);
+        assert_eq!(put_fb("").into_json::<Value>().unwrap(), Value::Null);
 
         // stop and start the music
         assert_eq!(c.post("/api/v1/admin/party/stop").dispatch().status(), Status::Unauthorized);

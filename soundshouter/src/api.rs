@@ -261,6 +261,7 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
           crate::party::api::unvote, crate::party::api::history, crate::party::api::spotify_callback,
           crate::party::api::admin_state, crate::party::api::set_credentials, crate::party::api::skip,
             crate::party::api::stop, crate::party::api::play, crate::party::api::restart_player,
+            crate::party::api::playlists, crate::party::api::set_fallback,
           crate::party::api::remove_request, crate::party::api::clear_requests, crate::party::api::spotify_login,
           crate::party::api::spotify_callback_pasted, crate::party::api::spotify_logout, crate::party::api::export),
     components(schemas(Category, SubCategory, Sound, crate::db::models::Upload,
@@ -276,7 +277,8 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
                        crate::party::engine::NowState, crate::party::store::Entry, crate::party::store::Requested,
                        crate::party::api::PartyState, crate::party::api::RequestBody, crate::party::api::AdminPartyState,
                        crate::party::api::LoginStart, crate::party::api::CallbackBody, crate::party::api::ExportBody,
-                       crate::party::api::Exported, crate::party::soloist_proc::PlayerProcess)),
+                       crate::party::api::Exported, crate::party::soloist_proc::PlayerProcess,
+                       crate::party::Playlist, crate::party::api::FallbackBody)),
     modifiers(&AdminSecurity)
 )]
 struct ApiDoc;
@@ -334,6 +336,11 @@ pub fn build_rocket_party(figment: rocket::figment::Figment, conf: Config, contr
 
     let db_uri = conf.general.db_uri.clone();
     crate::control::load_mixer(&crate::control::mixer_path(&conf), &control, party.as_deref());
+    if let Some(p) = &party {
+        let path = std::path::Path::new(&conf.general.db_uri).parent().map(|d| d.join("party.json"))
+            .unwrap_or_else(|| std::path::PathBuf::from("party.json"));
+        p.use_settings(path);
+    }
     let events = crate::events::Events::default();
     let engine_party = party.clone();
     let engine_control = control.clone();
@@ -375,6 +382,7 @@ pub fn build_rocket_party(figment: rocket::figment::Figment, conf: Config, contr
             crate::party::api::unvote, crate::party::api::history, crate::party::api::spotify_callback,
             crate::party::api::admin_state, crate::party::api::set_credentials, crate::party::api::skip,
             crate::party::api::stop, crate::party::api::play, crate::party::api::restart_player,
+            crate::party::api::playlists, crate::party::api::set_fallback,
             crate::party::api::remove_request, crate::party::api::clear_requests, crate::party::api::spotify_login,
             crate::party::api::spotify_callback_pasted, crate::party::api::spotify_logout, crate::party::api::export])
         .mount("/", routes![web_app])
@@ -639,8 +647,8 @@ mod tests {
         assert_eq!(paths, ["/api/v1/admin/categories", "/api/v1/admin/categories/{id}", "/api/v1/admin/categories/{id}/merge",
                            "/api/v1/admin/check", "/api/v1/admin/leaderboard", "/api/v1/admin/leaderboard/{nick}",
                            "/api/v1/admin/mixer",
-                           "/api/v1/admin/party", "/api/v1/admin/party/credentials", "/api/v1/admin/party/export",
-                           "/api/v1/admin/party/play", "/api/v1/admin/party/player/restart",
+                           "/api/v1/admin/party", "/api/v1/admin/party/credentials", "/api/v1/admin/party/export", "/api/v1/admin/party/fallback",
+                           "/api/v1/admin/party/play", "/api/v1/admin/party/player/restart", "/api/v1/admin/party/playlists",
                            "/api/v1/admin/party/requests", "/api/v1/admin/party/requests/{id}", "/api/v1/admin/party/skip",
                            "/api/v1/admin/party/spotify/account", "/api/v1/admin/party/spotify/callback", "/api/v1/admin/party/spotify/login",
                            "/api/v1/admin/party/stop",

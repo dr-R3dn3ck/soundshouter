@@ -290,6 +290,13 @@ impl MusicProvider for Soloist {
     async fn set_volume(&self, percent: u8) -> Result<(), ProviderError> {
         self.command("set_volume", json!({ "volume": percent.min(100) })).await
     }
+    async fn playlists(&self, query: Option<&str>) -> Result<Vec<super::Playlist>, ProviderError> {
+        match query.map(str::trim).filter(|q| !q.is_empty()) {
+            Some(q) => self.web.search_playlists(q).await,
+            None => self.web.my_playlists().await,
+        }
+    }
+    async fn playlist(&self, input: &str) -> Result<super::Playlist, ProviderError> { self.web.playlist(input).await }
     fn player_process(&self) -> Option<super::soloist_proc::PlayerProcess> { self.process.as_ref().map(|p| p.info()) }
     fn restart_player(&self) -> bool {
         match &self.process { Some(p) => { p.restart(); true } None => false }

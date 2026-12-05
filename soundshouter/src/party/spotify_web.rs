@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 pub const ACCOUNTS: &str = "https://accounts.spotify.com";
 pub const API: &str = "https://api.spotify.com/v1";
-const SCOPES: &str = "playlist-modify-private playlist-modify-public";
+const SCOPES: &str = "playlist-modify-private playlist-modify-public playlist-read-private playlist-read-collaborative";
 const PAGE: u32 = 10;
 
 pub struct SpotifyWeb {
@@ -198,6 +198,43 @@ impl SpotifyWeb {
         Ok(self.user_token.lock().unwrap().as_ref().map(|(t, _)| t.clone()).unwrap_or_default())
     }
 
+    async fn get_user(&self, path: &str) -> Result<Value, ProviderError> {
+        let token = self.user_token().await?;
+        let res = self.http.get(format!("{}{}", self.api, path)).bearer_auth(token).send().await.map_err(unavailable)?;
+        let status = res.status();
+        if status.is_success() { return res.json().await.map_err(unavailable); }
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            *self.user_token.lock().unwrap() = None;
+            return Err(ProviderError::NotConfigured("Spotify verweigert den Zugriff auf deine Playlists. Bitte das Konto neu verbinden.".into()));
+        }
+        Err(ProviderError::Failed(format!("Spotify Web API {}: HTTP {}", path, status)))
+    }
+
+    /// Playlists matching `query` (Web API search, no account needed).
+    pub async fn search_playlists(&self, query: &str) -> Result<Vec<super::Playlist>, ProviderError> {
+        let body = self.get(&format!("/search?type=playlist&limit={}&q={}", PAGE, enc(query))).await?;
+        Ok(body["playlists"]["items"].as_array().map(|a| a.iter().filter_map(parse_playlist).collect()).unwrap_or_default())
+    }
+
+    /// The playlists of the connected account.
+    pub async fn my_playlists(&self) -> Result<Vec<super::Playlist>, ProviderError> {
+        let body = self.get_user("/me/playlists?limit=50").await?;
+        Ok(body["items"].as_array().map(|a| a.iter().filter_map(parse_playlist).collect()).unwrap_or_default())
+    }
+
+    /// A playlist from `spotify:playlist:<id>` or an open.spotify.com link.
+    pub async fn playlist(&self, input: &str) -> Result<super::Playlist, ProviderError> {
+        let id = playlist_id(input).ok_or(ProviderError::NotFound)?;
+        let uri = format!("spotify:playlist:{}", id);
+        match self.get(&format!("/playlists/{}", id)).await {
+            Ok(v) => Ok(parse_playlist(&v).unwrap_or(super::Playlist { uri: uri.clone(), name: uri, ..Default::default() })),
+            // private playlists cannot be read with the app token: keep the id
+            Err(ProviderError::NotFound) | Err(ProviderError::Failed(_)) =>
+                Ok(super::Playlist { uri: uri.clone(), name: uri.clone(), link: Some(format!("https://open.spotify.com/playlist/{}", id)), ..Default::default() }),
+            Err(e) => Err(e),
+        }
+    }
+
     async fn post_user(&self, path: &str, body: &Value) -> Result<Value, ProviderError> {
         let token = self.user_token().await?;
         let res = self.http.post(format!("{}{}", self.api, path)).bearer_auth(token).json(body).send().await.map_err(unavailable)?;
@@ -219,6 +256,29 @@ impl SpotifyWeb {
         }
         Ok(created["external_urls"]["spotify"].as_str().map(str::to_string))
     }
+}
+
+/// The id of `spotify:playlist:<id>` or `https://open.spotify.com/playlist/<id>?si=...`.
+pub fn playlist_id(input: &str) -> Option<String> {
+    let s = input.trim();
+    let id = s.strip_prefix("spotify:playlist:")
+        .or_else(|| s.split("/playlist/").nth(1).map(|r| r.split(['?', '/', '#']).next().unwrap_or("")))?;
+    (!id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| id.to_string())
+}
+
+/// A playlist object of the Web API (search results may contain null entries).
+pub fn parse_playlist(v: &Value) -> Option<super::Playlist> {
+    let uri = v["uri"].as_str().filter(|u| u.starts_with("spotify:playlist:"))?;
+    // the track count moved from `tracks` to `items` in 2026; accept both
+    let tracks = v["items"]["total"].as_u64().or(v["tracks"]["total"].as_u64()).map(|n| n as u32);
+    Some(super::Playlist {
+        uri: uri.to_string(),
+        name: v["name"].as_str().unwrap_or("?").to_string(),
+        owner: v["owner"]["display_name"].as_str().map(str::to_string),
+        tracks,
+        image_url: v["images"].as_array().and_then(|i| i.first()).and_then(|x| x["url"].as_str()).map(str::to_string),
+        link: v["external_urls"]["spotify"].as_str().map(str::to_string),
+    })
 }
 
 /// A track object of the Web API.
@@ -295,12 +355,27 @@ pub mod tests {
             "external_urls": {"spotify": format!("https://open.spotify.com/track/abc{}", n)}})
     }
 
-    #[get("/v1/search?<q>&<offset>&<limit>")]
+    #[get("/v1/search?<q>&<offset>&<limit>", rank = 1)]
     fn search(q: &str, offset: u32, limit: u32, auth: Auth<'_>, seen: &State<Arc<Seen>>) -> Result<Json<Value>, rocket::http::Status> {
         if auth.0 != Some("Bearer app-token") { return Err(rocket::http::Status::Unauthorized); }
         seen.0.lock().unwrap().push(format!("search {} {} {}", q, offset, limit));
         let items: Vec<Value> = (offset..offset + limit).map(track_json).collect();
         Ok(Json(serde_json::json!({"tracks": {"items": items, "total": 15, "next": null}})))
+    }
+
+    #[get("/v1/search?<q>&<type>", rank = 2)]
+    fn search_playlists(q: &str, r#type: &str) -> Json<Value> {
+        assert_eq!(r#type, "playlist");
+        Json(serde_json::json!({"playlists": {"items": [null,
+            {"uri": "spotify:playlist:p1", "name": format!("{} Mix", q), "owner": {"display_name": "Spotify"},
+             "items": {"total": 50}, "images": [{"url": "https://i/p1"}], "external_urls": {"spotify": "https://open.spotify.com/playlist/p1"}}]}}))
+    }
+
+    #[get("/v1/me/playlists?<limit>")]
+    fn my_playlists(limit: u32, auth: Auth<'_>) -> Result<Json<Value>, rocket::http::Status> {
+        if auth.0 != Some("Bearer user-token") { return Err(rocket::http::Status::Forbidden); }
+        assert_eq!(limit, 50);
+        Ok(Json(serde_json::json!({"items": [{"uri": "spotify:playlist:mine", "name": "Meine Party", "tracks": {"total": 12}}]})))
     }
 
     #[get("/v1/tracks/<id>")]
@@ -326,7 +401,7 @@ pub mod tests {
         let seen = Arc::new(Seen::default());
         let port = crate::test_util::free_port();
         let figment = rocket::Config::figment().merge(("port", port)).merge(("address", "127.0.0.1")).merge(("log_level", "off"));
-        let rocket = rocket::custom(figment).manage(seen.clone()).mount("/", routes![token, search, track, create, items]);
+        let rocket = rocket::custom(figment).manage(seen.clone()).mount("/", routes![token, search, search_playlists, my_playlists, track, create, items]);
         rocket::tokio::spawn(async move { let _ = rocket.launch().await; });
         let base = format!("http://127.0.0.1:{}", port);
         for _ in 0..50 {
@@ -385,13 +460,25 @@ pub mod tests {
         w.exchange_code("the-code", &verifier, "http://127.0.0.1:8000/cb").await.unwrap();
         assert_eq!(w.secrets.get(secrets::SPOTIFY_REFRESH_TOKEN).as_deref(), Some("refresh-1"));
 
+        // playlists: search (app token), own ones (account), pasted links
+        w.secrets.set(secrets::SPOTIFY_CLIENT_SECRET, "secret").unwrap();
+        let found = w.search_playlists("lan").await.unwrap();
+        assert_eq!(found.len(), 1, "null entries are skipped");
+        assert_eq!((found[0].name.as_str(), found[0].tracks, found[0].owner.as_deref()), ("lan Mix", Some(50), Some("Spotify")));
+        let mine = w.my_playlists().await.unwrap();
+        assert_eq!((mine[0].uri.as_str(), mine[0].tracks), ("spotify:playlist:mine", Some(12)));
+        let pasted = w.playlist("https://open.spotify.com/playlist/37i9dQZF1DX?si=abc").await.unwrap();
+        assert_eq!(pasted.uri, "spotify:playlist:37i9dQZF1DX", "unknown to the mock: kept by id");
+        assert!(w.playlist("https://example.com/x").await.is_err());
+
         // 150 songs: two requests of at most 100
         let uris: Vec<String> = (0..150).map(|n| format!("spotify:track:t{}", n)).collect();
         w.forget_tokens(); // uses the stored refresh token
         let link = w.create_playlist("LAN 2026", "test", &uris).await.unwrap();
         assert_eq!(link.as_deref(), Some("https://open.spotify.com/playlist/pl1"));
         let calls: Vec<String> = seen.0.lock().unwrap().iter().filter(|c| !c.starts_with("token")).cloned().collect();
-        assert_eq!(calls, ["create LAN 2026 public=false", "items pl1 100", "items pl1 50"]);
+        assert_eq!(calls.iter().filter(|c| !c.starts_with("search")).cloned().collect::<Vec<_>>(),
+                   ["create LAN 2026 public=false", "items pl1 100", "items pl1 50"]);
     }
 
     #[test]

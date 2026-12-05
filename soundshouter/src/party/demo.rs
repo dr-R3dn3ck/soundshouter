@@ -152,6 +152,20 @@ impl MusicProvider for Demo {
         Ok(())
     }
 
+    async fn playlists(&self, query: Option<&str>) -> Result<Vec<super::Playlist>, ProviderError> {
+        let all = [("fuellmusik", "Füllmusik"), ("chill", "Chillout im Keller"), ("party", "LAN-Party Hits")];
+        let q = query.unwrap_or("").to_lowercase();
+        Ok(all.iter().filter(|(_, n)| n.to_lowercase().contains(&q)).map(|(id, n)| super::Playlist {
+            uri: format!("demo:playlist:{}", id), name: n.to_string(), owner: Some("Demo".into()), tracks: Some(24), image_url: None, link: None,
+        }).collect())
+    }
+
+    async fn playlist(&self, input: &str) -> Result<super::Playlist, ProviderError> {
+        let uri = input.trim();
+        let all = self.playlists(None).await?;
+        all.into_iter().find(|p| p.uri == uri).ok_or(ProviderError::NotFound)
+    }
+
     async fn set_volume(&self, percent: u8) -> Result<(), ProviderError> {
         self.log(format!("volume {}", percent));
         self.state.lock().unwrap().volume = percent.min(100);

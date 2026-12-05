@@ -60,6 +60,20 @@ pub fn parse_song(v: &Value) -> Option<Track> {
     })
 }
 
+/// A playlist resource of the Apple Music API.
+fn parse_apple_playlist(v: &Value) -> Option<super::Playlist> {
+    let id = v["id"].as_str()?;
+    let a = &v["attributes"];
+    Some(super::Playlist {
+        uri: format!("apple:playlists:{}", id),
+        name: a["name"].as_str().unwrap_or("?").to_string(),
+        owner: a["curatorName"].as_str().map(str::to_string),
+        tracks: None,
+        image_url: artwork(&a["artwork"]),
+        link: a["url"].as_str().map(str::to_string),
+    })
+}
+
 /// The passthrough answers with the Apple Music JSON; some versions wrap it in `data`.
 fn unwrap_amapi(v: Value) -> Value {
     if v.get("results").is_some() || v["data"].is_array() { v } else if v["data"].is_object() { v["data"].clone() } else { v }
@@ -177,6 +191,25 @@ impl MusicProvider for Cider {
     async fn pause(&self) -> Result<(), ProviderError> { self.post("/pause", None).await }
     async fn resume(&self) -> Result<(), ProviderError> { self.post("/play", None).await }
     async fn skip(&self) -> Result<(), ProviderError> { self.post("/next", None).await }
+    async fn playlists(&self, query: Option<&str>) -> Result<Vec<super::Playlist>, ProviderError> {
+        let v = match query.map(str::trim).filter(|q| !q.is_empty()) {
+            Some(q) => self.amapi(&format!("/v1/catalog/{}/search?term={}&types=playlists&limit=10", enc(&self.storefront), enc(q))).await?["results"]["playlists"].clone(),
+            None => self.amapi("/v1/me/library/playlists?limit=50").await?,
+        };
+        Ok(v["data"].as_array().map(|a| a.iter().filter_map(parse_apple_playlist).collect()).unwrap_or_default())
+    }
+
+    async fn playlist(&self, input: &str) -> Result<super::Playlist, ProviderError> {
+        let s = input.trim();
+        // apple:playlists:<id> or https://music.apple.com/de/playlist/<name>/<id>
+        let id = s.strip_prefix("apple:playlists:")
+            .or_else(|| if s.contains("music.apple.com") { s.split('?').next().unwrap_or("").rsplit('/').next() } else { None })
+            .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+            .ok_or(ProviderError::NotFound)?;
+        let uri = format!("apple:playlists:{}", id);
+        Ok(super::Playlist { uri: uri.clone(), name: uri, link: s.starts_with("http").then(|| s.to_string()), ..Default::default() })
+    }
+
     async fn set_volume(&self, percent: u8) -> Result<(), ProviderError> {
         self.post("/volume", Some(json!({ "volume": percent.min(100) as f64 / 100.0 }))).await
     }

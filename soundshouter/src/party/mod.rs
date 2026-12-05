@@ -57,6 +57,18 @@ pub struct SearchPage {
     pub next: Option<u32>,
 }
 
+/// A playlist of the music service (fallback music when nobody requested anything).
+#[derive(Serialize, Deserialize, ToSchema, Debug, Clone, PartialEq, Default)]
+pub struct Playlist {
+    /// e.g. `spotify:playlist:...`, `apple:playlists:...`
+    pub uri: String,
+    pub name: String,
+    pub owner: Option<String>,
+    pub tracks: Option<u32>,
+    pub image_url: Option<String>,
+    pub link: Option<String>,
+}
+
 /// What the music service is playing right now.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Playback {
@@ -124,6 +136,10 @@ pub trait MusicProvider: Send + Sync {
     /// skips a song that is not from the party queue (fallback playlist, autoplay)
     async fn skip(&self) -> Result<(), ProviderError>;
     async fn set_volume(&self, percent: u8) -> Result<(), ProviderError>;
+    /// playlists: matching `query`, or the host's own (None); empty if not supported
+    async fn playlists(&self, _query: Option<&str>) -> Result<Vec<Playlist>, ProviderError> { Ok(vec![]) }
+    /// a playlist from a URI or a link the admin pasted, with its name if it can be looked up
+    async fn playlist(&self, _input: &str) -> Result<Playlist, ProviderError> { Err(ProviderError::NotFound) }
     /// the player process soundshouter runs, if any
     fn player_process(&self) -> Option<soloist_proc::PlayerProcess> { None }
     /// restarts that process; false if there is none
@@ -159,6 +175,16 @@ pub struct Party {
     music: std::sync::atomic::AtomicI16,
     /// music level while a sound plays, percent
     duck: std::sync::atomic::AtomicU8,
+    /// fallback playlist chosen by an admin (or from the config)
+    fallback: Mutex<Option<Playlist>>,
+    /// where admin settings (fallback playlist) are kept; none in tests
+    settings_path: std::sync::OnceLock<std::path::PathBuf>,
+}
+
+/// Admin settings of the party kept over restarts (`party.json` next to the database).
+#[derive(Serialize, Deserialize, Debug, Default)]
+struct Settings {
+    fallback: Option<Playlist>,
 }
 
 impl Party {
@@ -176,6 +202,9 @@ impl Party {
             stopped: std::sync::atomic::AtomicBool::new(false),
             music: std::sync::atomic::AtomicI16::new(-1),
             duck: std::sync::atomic::AtomicU8::new(conf.duck_percent.min(100)),
+            fallback: Mutex::new(conf.fallback_playlist.as_deref().map(str::trim).filter(|f| !f.is_empty())
+                .map(|uri| Playlist { uri: uri.to_string(), name: uri.to_string(), ..Default::default() })),
+            settings_path: std::sync::OnceLock::new(),
             conf,
         }
     }
@@ -211,6 +240,29 @@ impl Party {
         };
         log::info!("party mode on, provider {}", provider.id());
         Some(Arc::new(Party::new(pc, provider, secrets, spotify)))
+    }
+
+    /// Loads the admin settings from `path` and keeps them there from now on.
+    pub fn use_settings(&self, path: std::path::PathBuf) {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            match serde_json::from_str::<Settings>(&text) {
+                Ok(s) => if s.fallback.is_some() { *self.fallback.lock().unwrap() = s.fallback; },
+                Err(e) => log::warn!("{}: {}", path.display(), e),
+            }
+        }
+        let _ = self.settings_path.set(path);
+    }
+
+    pub fn fallback(&self) -> Option<Playlist> { self.fallback.lock().unwrap().clone() }
+
+    /// Sets (or clears) the fallback playlist; the engine plays it at once if no request plays.
+    pub fn set_fallback(&self, p: Option<Playlist>) {
+        *self.fallback.lock().unwrap() = p.clone();
+        if let Some(path) = self.settings_path.get() {
+            let text = serde_json::to_string_pretty(&Settings { fallback: p }).unwrap_or_default();
+            if let Err(e) = std::fs::write(path, text) { log::warn!("{}: {}", path.display(), e); }
+        }
+        self.command(engine::Command::Fallback);
     }
 
     /// music volume set by an admin or reported by the player

@@ -29,6 +29,8 @@ use crate::events::Events;
 pub enum Command {
     /// an admin skips the current song
     Skip,
+    /// an admin chose another fallback playlist
+    Fallback,
 }
 
 /// What is playing, as the web app gets it.
@@ -233,6 +235,19 @@ impl Engine {
             }
         }
 
+        // a new fallback playlist: plays at once unless a request plays
+        if commands.contains(&Command::Fallback) && self.current.is_none() && !self.party.is_stopped() {
+            if let Some(fb) = self.party.fallback() {
+                if self.next().await.is_none() {
+                    match provider.play(&fb.uri).await {
+                        Ok(()) => { info!("party: playing the new fallback playlist {}", fb.name); self.fallback_due = false; }
+                        Err(e) => warn!("party: fallback playlist {}: {}", fb.uri, e),
+                    }
+                    pb = provider.playback().await.unwrap_or(pb);
+                }
+            }
+        }
+
         // has the requested song ended?
         if let Some(c) = self.current.as_mut() {
             let ended = match &pb {
@@ -290,8 +305,8 @@ impl Engine {
                     }
                 }
             } else if self.fallback_due && pb.as_ref().is_none_or(|p| !p.playing) {
-                if let Some(fb) = self.party.conf.fallback_playlist.clone().filter(|f| !f.trim().is_empty()) {
-                    match provider.play(fb.trim()).await {
+                if let Some(fb) = self.party.fallback().map(|p| p.uri) {
+                    match provider.play(&fb).await {
                         Ok(()) => info!("party: queue is empty, playing the fallback playlist"),
                         Err(e) => warn!("party: fallback playlist {}: {}", fb, e),
                     }
@@ -563,6 +578,28 @@ mod tests {
         let c = calls(&s);
         assert_eq!(c.last().map(String::as_str), Some("volume 80"), "{:?}", c);
         assert!(!c.contains(&"pause".to_string()));
+    }
+
+    #[rocket::async_test]
+    async fn admins_choose_the_fallback_playlist() {
+        let mut s = setup(None);
+        s.engine.tick().await;
+        assert!(calls(&s).is_empty());
+        s.party.set_fallback(Some(crate::party::Playlist { uri: "demo:playlist:chill".into(), name: "Chill".into(), ..Default::default() }));
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["play demo:playlist:chill"], "at once");
+        // another one replaces it at once too
+        s.party.set_fallback(Some(crate::party::Playlist { uri: "demo:playlist:party".into(), name: "Party".into(), ..Default::default() }));
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["play demo:playlist:party"]);
+        // but not a request that plays
+        request(&s, 3, "Anna");
+        s.demo.finish_song();
+        s.engine.tick().await;
+        calls(&s);
+        s.party.set_fallback(Some(crate::party::Playlist { uri: "demo:playlist:chill".into(), name: "Chill".into(), ..Default::default() }));
+        s.engine.tick().await;
+        assert!(calls(&s).is_empty());
     }
 
     #[rocket::async_test]
