@@ -688,7 +688,8 @@ mod tests {
         let (_, r) = wish(&c, "demo:track:04", "Anna");
         for _ in 0..40 {
             let s = state(&c, "Anna");
-            if s["now"]["request_id"] == r["id"] {
+            // queue and song are read one after the other: wait until both show it
+            if s["now"]["request_id"] == r["id"] && s["queue"].as_array().unwrap().is_empty() {
                 assert_eq!(s["now"]["playing"], true);
                 assert_eq!(s["now"]["track"]["title"], "Magenta Nacht");
                 assert_eq!(s["playing"]["requested_by"], "Anna");

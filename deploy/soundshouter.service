@@ -22,6 +22,9 @@ ExecStart=%h/.local/bin/soundshouter serve
 # down; after a crash it is started again.
 Restart=on-failure
 RestartSec=3
+# party mode: the Soloist player started by soundshouter keeps running when soundshouter
+# restarts (the music goes on), and is taken over by the next start
+KillMode=process
 
 [Install]
 WantedBy=default.target

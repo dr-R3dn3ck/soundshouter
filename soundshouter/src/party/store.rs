@@ -184,11 +184,6 @@ pub fn finish(c: &mut SqliteConnection, id: i32) -> QueryResult<()> {
         .bind::<Integer, _>(id).execute(c).map(|_| ())
 }
 
-/// A playing request that is not playing any more (server restart): back to played.
-pub fn finish_all_playing(c: &mut SqliteConnection) -> QueryResult<usize> {
-    diesel::sql_query("UPDATE party_track SET status = 'played', played_at = CURRENT_TIMESTAMP WHERE status = 'playing'").execute(c)
-}
-
 /// Removes a queued request (admin).
 pub fn remove(c: &mut SqliteConnection, id: i32) -> Result<(), StoreError> {
     let n = diesel::sql_query("UPDATE party_track SET status = 'removed' WHERE id = ? AND status = 'queued'")

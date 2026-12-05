@@ -76,6 +76,8 @@ pub struct Engine {
     paused_by_us: bool,
     /// music was playing when it was paused: resume it afterwards
     resume_needed: bool,
+    /// request marked as playing when the engine started
+    resume_candidate: Option<store::Entry>,
     /// music is lowered for a sound
     ducking: bool,
     quiet_since: Option<Instant>,
@@ -92,7 +94,7 @@ impl Engine {
         let pool = Pool::builder().max_size(2)
             .connection_customizer(Box::new(crate::db::SqliteCustomizer))
             .build_unchecked(ConnectionManager::<SqliteConnection>::new(db_uri));
-        Engine { party, control, events, pool, current: None, foreign_uri: None, paused_by_us: false, resume_needed: false,
+        Engine { party, control, events, pool, current: None, foreign_uri: None, paused_by_us: false, resume_needed: false, resume_candidate: None,
                  ducking: false, quiet_since: None, applied: None, fallback_due: true, retry_at: None,
                  status_at: None, status: ProviderStatus::default() }
     }
@@ -112,7 +114,8 @@ impl Engine {
 
     /// Runs until the process ends.
     pub async fn run(mut self) {
-        self.db(store::finish_all_playing).await;
+        // the request that was playing before a restart may still play (Soloist runs on)
+        self.resume_candidate = self.db(|c| store::playing(c, "")).await.flatten();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         let mut duck = tokio::time::interval(Duration::from_millis(200));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -174,6 +177,16 @@ impl Engine {
                 return;
             }
         };
+        if let Some(e) = self.resume_candidate.take() {
+            if pb.as_ref().is_some_and(|p| p.track.uri == e.uri) {
+                info!("party: request {} still plays after the restart", e.id);
+                self.current = Some(Current { id: e.id, uri: e.uri, started: Instant::now() - START_TIMEOUT,
+                                              seen_playing: pb.as_ref().is_some_and(|p| p.playing) });
+            } else {
+                let id = e.id;
+                self.db(move |c| store::finish(c, id)).await;
+            }
+        }
         if let Some(v) = pb.as_ref().and_then(|p| p.volume) {
             // the player's volume at the start is the music level of the mixer
             self.party.init_music_volume(v);
@@ -538,6 +551,32 @@ mod tests {
         s.party.set_duck_percent(100); // ducking off: back up at once
         s.engine.duck().await;
         assert_eq!(calls(&s), ["volume 30"]);
+    }
+
+    #[rocket::async_test]
+    async fn a_request_that_still_plays_after_a_restart_is_kept() {
+        let mut s = setup(None);
+        let a = request(&s, 1, "Anna");
+        let b = request(&s, 2, "Ben");
+        store::start(&mut s.db.conn(), a).unwrap();
+        s.demo.play("demo:track:01").await.unwrap(); // Soloist played on
+        calls(&s);
+        s.engine.resume_candidate = store::playing(&mut s.db.conn(), "").unwrap();
+        s.engine.tick().await;
+        assert!(calls(&s).is_empty(), "not interrupted");
+        assert_eq!(s.party.now.lock().unwrap().request_id, Some(a));
+        s.demo.finish_song();
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["play demo:track:02"]);
+        assert_eq!(store::playing(&mut s.db.conn(), "").unwrap().unwrap().id, b);
+
+        // a request that does not play any more counts as played
+        let mut s = setup(None);
+        let a = request(&s, 1, "Anna");
+        store::start(&mut s.db.conn(), a).unwrap();
+        s.engine.resume_candidate = store::playing(&mut s.db.conn(), "").unwrap();
+        s.engine.tick().await;
+        assert_eq!(store::history(&mut s.db.conn(), 10).unwrap()[0].id, a);
     }
 
     #[rocket::async_test]

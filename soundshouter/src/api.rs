@@ -333,6 +333,7 @@ pub fn build_rocket_party(figment: rocket::figment::Figment, conf: Config, contr
         .limit("data-form", (max + 64 * 1024).bytes());
 
     let db_uri = conf.general.db_uri.clone();
+    crate::control::load_mixer(&crate::control::mixer_path(&conf), &control, party.as_deref());
     let events = crate::events::Events::default();
     let engine_party = party.clone();
     let engine_control = control.clone();
@@ -938,6 +939,10 @@ mod tests {
         assert_eq!(put(r#"{"master": 50}"#).into_json::<Value>().unwrap()["sounds"], 40, "left out = unchanged");
         let control = c.rocket().state::<Arc<Control>>().unwrap();
         assert!((control.sound_gain() - 0.2).abs() < 1e-6);
+        // kept over a restart
+        drop(c);
+        let c = client(&db);
+        assert_eq!(get_json_admin(&c, "/api/v1/admin/mixer")["sounds"], 40);
     }
 
     fn get_json_admin(c: &Client, uri: &str) -> Value {

@@ -210,6 +210,8 @@ Braucht **Spotify Premium** des Gastgebers.
 
 Abgespielt wird von selbst: Sobald Soloist angemeldet ist, läuft der Wunsch mit den meisten Votes. Mit **Musik stoppen / Musik starten** (Admin > Party und im Party-Tab für Admins) hält der Gastgeber die Musik an, ohne den soundshouter zu pausieren; Wünsche werden weiter gesammelt.
 
+Ein Neustart des soundshouter unterbricht die Musik nicht: Soloist läuft in einer eigenen Sitzung weiter und wird beim nächsten Start übernommen, der laufende Wunsch zählt weiter. Die systemd-Unit hat dafür `KillMode=process`. Die Einstellungen des Mischpults (Admin: Haupt-, Sound- und Musiklautstärke, wie stark die Musik bei Sounds leiser wird) liegen in `mixer.json` neben der Datenbank.
+
 Soll Soloist lieber getrennt laufen (z. B. mit `deploy/soloist.service`), `soloist_start = false` setzen und Soloist mit `--ws 127.0.0.1:9090` starten.
 
 ### Apple Music (experimentell)

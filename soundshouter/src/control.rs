@@ -246,6 +246,28 @@ pub struct Mixer {
     pub duck: Option<u8>,
 }
 
+/// The mixer is kept in `mixer.json` next to the database, so a restart keeps the volumes.
+pub fn mixer_path(conf: &crate::config::Config) -> std::path::PathBuf {
+    std::path::Path::new(&conf.general.db_uri).parent().map(|p| p.join("mixer.json"))
+        .unwrap_or_else(|| std::path::PathBuf::from("mixer.json"))
+}
+
+/// Applies a stored mixer (missing or broken file: defaults).
+pub fn load_mixer(path: &std::path::Path, control: &Control, party: Option<&crate::party::Party>) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let Ok(m) = serde_json::from_str::<Mixer>(&text) else { warn!("{}: not readable, mixer reset", path.display()); return };
+    apply_mixer(&m, control, party);
+}
+
+fn apply_mixer(m: &Mixer, control: &Control, party: Option<&crate::party::Party>) {
+    if let Some(v) = m.master { control.set_master(v); }
+    if let Some(v) = m.sounds { control.set_sounds(v); }
+    if let Some(p) = party {
+        if let Some(v) = m.music { p.set_music_volume(v); }
+        if let Some(v) = m.duck { p.set_duck_percent(v); }
+    }
+}
+
 fn mixer_state(control: &Control, party: &crate::party::api::PartyHandle) -> Mixer {
     let p = party.0.as_ref();
     Mixer { master: Some(control.master()), sounds: Some(control.sounds()),
@@ -274,16 +296,16 @@ pub fn get_mixer(_admin: Admin, control: &State<Arc<Control>>, party: &State<cra
 )]
 #[put("/admin/mixer", data = "<body>")]
 pub fn put_mixer(_admin: Admin, control: &State<Arc<Control>>, party: &State<crate::party::api::PartyHandle>,
-                 body: Json<Mixer>) -> Result<Json<Mixer>, Status> {
+                 conf: &State<crate::config::Config>, body: Json<Mixer>) -> Result<Json<Mixer>, Status> {
     let m = body.into_inner();
     if [m.master, m.sounds, m.music, m.duck].iter().flatten().any(|v| *v > 100) { return Err(Status::UnprocessableEntity); }
-    if let Some(v) = m.master { control.set_master(v); }
-    if let Some(v) = m.sounds { control.set_sounds(v); }
-    if let Some(p) = party.0.as_ref() {
-        if let Some(v) = m.music { p.set_music_volume(v); }
-        if let Some(v) = m.duck { p.set_duck_percent(v); }
+    apply_mixer(&m, control, party.0.as_deref());
+    let state = mixer_state(control, party);
+    let path = mixer_path(conf);
+    if let Err(e) = serde_json::to_string(&state).map_err(std::io::Error::other).and_then(|t| std::fs::write(&path, t)) {
+        warn!("{}: {}", path.display(), e);
     }
-    Ok(Json(mixer_state(control, party)))
+    Ok(Json(state))
 }
 
 #[cfg(test)]

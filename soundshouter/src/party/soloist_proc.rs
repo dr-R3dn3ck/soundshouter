@@ -6,7 +6,12 @@
 //! itself is then started without the key on its command line, so it never shows up
 //! in the process list (`ps`). The process is restarted when it ends (with a growing
 //! pause), and when the key changes. Exit code 10 means the build has expired (Soloist
-//! builds run for 90 days). On Linux the child gets SIGTERM when soundshouter ends.
+//! builds run for 90 days).
+//!
+//! Soloist outlives soundshouter on purpose: it runs in its own session (setsid), so a
+//! restart of soundshouter (Ctrl+C, systemd restart, update) does not interrupt the
+//! music. On start, a Soloist that already answers on the WebSocket address is taken
+//! over instead of starting a second one; it is restarted via its pid file.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -102,11 +107,10 @@ impl SoloistProcess {
     fn command(&self, bin: &PathBuf) -> Command {
         let mut c = Command::new(bin);
         if let Some(d) = &self.conf.data_dir { c.env("XDG_DATA_HOME", d); }
-        c.kill_on_drop(true);
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         unsafe {
-            // the child ends with soundshouter, also if soundshouter is killed
-            c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) });
+            // own session: Ctrl+C or the end of soundshouter does not stop the music
+            c.pre_exec(|| { libc::setsid(); Ok(()) });
         }
         c
     }
@@ -126,6 +130,34 @@ impl SoloistProcess {
         Err(if text.is_empty() { format!("setup-api-key: {}", out.status) } else { text })
     }
 
+    /// Soloist answers on its WebSocket address.
+    async fn listening(&self) -> bool {
+        tokio::time::timeout(Duration::from_secs(1), tokio::net::TcpStream::connect(&self.conf.ws_addr)).await
+            .is_ok_and(|r| r.is_ok())
+    }
+
+    /// `soloist.pid` in Soloist's data folder.
+    fn pid_file(&self) -> Option<PathBuf> {
+        let base = self.conf.data_dir.clone()
+            .or_else(|| std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+        Some(base.join("soloist").join("soloist.pid"))
+    }
+
+    /// Ends a Soloist that soundshouter did not start in this run.
+    async fn stop_adopted(&self) {
+        let pid = self.pid_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| t.trim().parse::<i32>().ok());
+        match pid {
+            #[cfg(unix)]
+            Some(pid) if pid > 1 => unsafe { libc::kill(pid, libc::SIGTERM); },
+            _ => warn!("party: no pid of the running Soloist found, cannot restart it"),
+        }
+        for _ in 0..50 {
+            if !self.listening().await { return; }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     async fn read_key(&self) -> Option<String> {
         let s = self.secrets.clone();
         tokio::task::spawn_blocking(move || s.get(secrets::SOLOIST_API_KEY)).await.ok().flatten()
@@ -141,6 +173,25 @@ impl SoloistProcess {
         let mut installed: Option<String> = None;
         let mut backoff = Duration::from_secs(2);
         loop {
+            // a Soloist from before (soundshouter was restarted): keep it, the music goes on
+            if self.listening().await {
+                info!("party: Soloist already runs on {}, taking it over", self.conf.ws_addr);
+                self.set("running", "Soloist läuft (vom letzten Start übernommen, die Musik lief weiter).");
+                let restart = loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => if !self.listening().await { break false },
+                        _ = self.restart.notified() => break true,
+                    }
+                };
+                if restart {
+                    info!("party: restarting the Soloist that was taken over");
+                    self.stop_adopted().await;
+                    installed = None;
+                } else {
+                    warn!("party: the Soloist that was taken over has ended");
+                }
+                continue;
+            }
             let key = self.read_key().await;
             match &key {
                 None => {
@@ -281,6 +332,30 @@ mod tests {
         }
         let calls = std::fs::read_to_string(&record).unwrap();
         assert!(calls.ends_with("key spak_456\nrun --device-name Soundshouter --ws 127.0.0.1:9999\n"), "{}", calls);
+    }
+
+    #[rocket::async_test]
+    async fn a_running_soloist_is_taken_over() {
+        let db = TestDb::new();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let record = db.dir.path().join("calls");
+        let bin = fake(db.dir.path(), &format!("echo \"$*\" >> {}\n[ \"$1\" = setup-api-key ] && exit 0\nsleep 30", record.display()));
+        let secrets = Arc::new(Secrets::new([2; 32], &db.uri));
+        secrets.set(secrets::SOLOIST_API_KEY, "k").unwrap();
+        let p = SoloistProcess::new(ProcConfig { bin: bin.to_string_lossy().into(), device_name: "S".into(),
+                                                 ws_addr: addr, data_dir: Some(db.dir.path().to_path_buf()) }, secrets);
+        tokio::spawn(p.clone().run());
+        assert!(wait_for(&p, "running").await.message.contains("übernommen"));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!record.exists(), "no second Soloist, no key setup");
+        // the old one ends: soundshouter starts its own
+        drop(listener);
+        for _ in 0..100 {
+            if std::fs::read_to_string(&record).is_ok_and(|c| c.contains("--device-name")) { return; }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no own Soloist started: {:?}", p.info());
     }
 
     #[rocket::async_test]
