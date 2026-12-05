@@ -95,11 +95,11 @@ test('SHOUT posts to /api/v1/play/{id} and the id arrives via MQTT', async ({ pa
 // hardware is needed; E2E_AUDIO=1 uses the real device. The sound files are silent.
 test('audio player plays the sound and increments the play count', async ({ page, request }) => {
   const id = await soundId(request, 'coin')
+  // other specs (pause.spec.js) play "coin" too: count from what it is now
+  const playCount = async () => (await (await request.get('/api/v1/sounds?limit=1000')).json()).find(s => s.id === id).play_count
+  const before = await playCount()
   await rows(page).filter({ hasText: 'coin' }).getByRole('button', { name: /SHOUT/ }).click()
-  await expect.poll(async () => {
-    const sounds = await (await request.get('/api/v1/sounds?limit=1000')).json()
-    return sounds.find(s => s.id === id).play_count
-  }, { timeout: 5000 }).toBe(1)
+  await expect.poll(playCount, { timeout: 5000 }).toBe(before + 1)
 })
 
 test('mobile: menu button (flowbite collapse) reveals the search', async ({ page }) => {
