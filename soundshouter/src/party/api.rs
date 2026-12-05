@@ -166,6 +166,28 @@ pub async fn search(handle: &State<PartyHandle>, q: &str, offset: Option<u32>, i
     Ok(Json(party.search(&q, offset.unwrap_or(0).min(1000)).await?))
 }
 
+#[utoipa::path(get, path = "/api/v1/party/album",
+    params(("uri" = String, Query, description = "album uri from the search")),
+    responses((status = OK, description = "The album and its songs", body = super::AlbumPage),
+              (status = 404, description = "Unknown album"), (status = 429, description = "Too many requests")))]
+#[get("/party/album?<uri>")]
+pub async fn album(handle: &State<PartyHandle>, uri: &str, ip: Option<IpAddr>, limiter: &State<Limiter>) -> Result<Json<super::AlbumPage>, PartyError> {
+    let party = handle.get()?;
+    throttle(limiter, ip, "party-search", party.conf.search_interval_ms)?;
+    Ok(Json(party.album(&super::clip(uri, 200)).await?))
+}
+
+#[utoipa::path(get, path = "/api/v1/party/artist",
+    params(("uri" = String, Query, description = "artist uri from the search")),
+    responses((status = OK, description = "The artist with albums and songs", body = super::ArtistPage),
+              (status = 404, description = "Unknown artist"), (status = 429, description = "Too many requests")))]
+#[get("/party/artist?<uri>")]
+pub async fn artist(handle: &State<PartyHandle>, uri: &str, ip: Option<IpAddr>, limiter: &State<Limiter>) -> Result<Json<super::ArtistPage>, PartyError> {
+    let party = handle.get()?;
+    throttle(limiter, ip, "party-search", party.conf.search_interval_ms)?;
+    Ok(Json(party.artist(&super::clip(uri, 200)).await?))
+}
+
 #[derive(Deserialize, ToSchema, Debug)]
 pub struct RequestBody {
     /// uri of a song from the search
@@ -653,6 +675,12 @@ mod tests {
 
         let page: Value = c.get("/api/v1/party/search?q=router").dispatch().into_json().unwrap();
         assert_eq!(page["items"].as_array().unwrap().len(), 3);
+        assert_eq!(page["artists"][0]["name"], "Die Router");
+        let artist: Value = c.get(format!("/api/v1/party/artist?uri={}", page["artists"][0]["uri"].as_str().unwrap())).dispatch().into_json().unwrap();
+        assert_eq!(artist["tracks"].as_array().unwrap().len(), 3);
+        let album: Value = c.get(format!("/api/v1/party/album?uri={}", page["albums"][0]["uri"].as_str().unwrap())).dispatch().into_json().unwrap();
+        assert_eq!(album["album"]["name"], "Die Router Live");
+        assert_eq!(c.get("/api/v1/party/album?uri=demo:album:nix").dispatch().status(), Status::NotFound);
         assert_eq!(c.get("/api/v1/party/search?q=%20").dispatch().status(), Status::UnprocessableEntity);
 
         // nickname required, only songs of this provider

@@ -33,6 +33,19 @@ pub fn catalog() -> Vec<Track> {
     }).collect()
 }
 
+fn slug(s: &str) -> String {
+    s.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect()
+}
+
+fn artist_of(name: &str) -> super::Artist {
+    super::Artist { uri: format!("demo:artist:{}", slug(name)), name: name.to_string(), image_url: None }
+}
+
+fn album_of(artist: &str) -> super::Album {
+    super::Album { uri: format!("demo:album:{}", slug(artist)), name: format!("{} Live", artist), artist: artist.to_string(),
+                   image_url: None, year: Some("2026".into()) }
+}
+
 #[derive(Debug)]
 struct State {
     track: Option<Track>,
@@ -95,11 +108,33 @@ impl MusicProvider for Demo {
         let start = (offset as usize).min(hits.len());
         let items: Vec<Track> = hits[start..].iter().take(PAGE).cloned().collect();
         let next = (start + PAGE < hits.len()).then_some((start + PAGE) as u32);
-        Ok(SearchPage { items, offset, next })
+        // artists and albums of the matching songs (first page only)
+        let (mut artists, mut albums): (Vec<super::Artist>, Vec<super::Album>) = (vec![], vec![]);
+        if offset == 0 && !q.trim().is_empty() {
+            for t in &hits {
+                let a = artist_of(&t.artist);
+                if !artists.contains(&a) { artists.push(a); }
+                let al = album_of(&t.artist);
+                if !albums.contains(&al) { albums.push(al); }
+            }
+        }
+        Ok(SearchPage { items, offset, next, artists, albums })
     }
 
     async fn track(&self, uri: &str) -> Result<Track, ProviderError> {
         catalog().into_iter().find(|t| t.uri == uri).ok_or(ProviderError::NotFound)
+    }
+
+    async fn album(&self, uri: &str) -> Result<super::AlbumPage, ProviderError> {
+        let tracks: Vec<Track> = catalog().into_iter().filter(|t| album_of(&t.artist).uri == uri).collect();
+        let first = tracks.first().ok_or(ProviderError::NotFound)?;
+        Ok(super::AlbumPage { album: album_of(&first.artist), tracks })
+    }
+
+    async fn artist(&self, uri: &str) -> Result<super::ArtistPage, ProviderError> {
+        let tracks: Vec<Track> = catalog().into_iter().filter(|t| artist_of(&t.artist).uri == uri).collect();
+        let first = tracks.first().ok_or(ProviderError::NotFound)?;
+        Ok(super::ArtistPage { artist: artist_of(&first.artist), albums: vec![album_of(&first.artist)], tracks })
     }
 
     async fn playback(&self) -> Result<Option<Playback>, ProviderError> {
@@ -186,6 +221,14 @@ mod tests {
         let hits = d.search("lötkolben ping", 0).await.unwrap();
         assert_eq!(hits.items.len(), 1);
         assert_eq!(hits.items[0].title, "Ping 1337");
+        assert_eq!(hits.artists[0].name, "Die Lötkolben");
+        assert!(all.artists.is_empty(), "empty search: only songs");
+
+        let artist = d.artist(&hits.artists[0].uri).await.unwrap();
+        assert_eq!((artist.tracks.len(), artist.albums[0].name.as_str()), (3, "Die Lötkolben Live"));
+        let album = d.album(&hits.albums[0].uri).await.unwrap();
+        assert_eq!(album.tracks.len(), 3);
+        assert_eq!(d.album("demo:album:nix").await, Err(ProviderError::NotFound));
 
         assert_eq!(d.playback().await.unwrap(), None);
         d.play("demo:track:01").await.unwrap();

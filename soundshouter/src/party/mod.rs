@@ -55,6 +55,43 @@ pub struct SearchPage {
     pub offset: u32,
     /// offset of the next page, if there may be more
     pub next: Option<u32>,
+    /// matching artists and albums (first page only)
+    pub artists: Vec<Artist>,
+    pub albums: Vec<Album>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Debug, Clone, PartialEq, Default)]
+pub struct Artist {
+    /// e.g. `spotify:artist:...`, `apple:artists:...`, `demo:artist:...`
+    pub uri: String,
+    pub name: String,
+    pub image_url: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Debug, Clone, PartialEq, Default)]
+pub struct Album {
+    /// e.g. `spotify:album:...`, `apple:albums:...`, `demo:album:...`
+    pub uri: String,
+    pub name: String,
+    pub artist: String,
+    pub image_url: Option<String>,
+    /// release year
+    pub year: Option<String>,
+}
+
+/// An album with its songs.
+#[derive(Serialize, ToSchema, Debug, Clone, PartialEq, Default)]
+pub struct AlbumPage {
+    pub album: Album,
+    pub tracks: Vec<Track>,
+}
+
+/// An artist with albums and songs.
+#[derive(Serialize, ToSchema, Debug, Clone, PartialEq, Default)]
+pub struct ArtistPage {
+    pub artist: Artist,
+    pub albums: Vec<Album>,
+    pub tracks: Vec<Track>,
 }
 
 /// A playlist of the music service (fallback music when nobody requested anything).
@@ -127,6 +164,10 @@ pub trait MusicProvider: Send + Sync {
     async fn status(&self) -> ProviderStatus;
     async fn search(&self, query: &str, offset: u32) -> Result<SearchPage, ProviderError>;
     async fn track(&self, uri: &str) -> Result<Track, ProviderError>;
+    /// an album and its songs
+    async fn album(&self, _uri: &str) -> Result<AlbumPage, ProviderError> { Err(ProviderError::NotFound) }
+    /// an artist with albums and songs
+    async fn artist(&self, _uri: &str) -> Result<ArtistPage, ProviderError> { Err(ProviderError::NotFound) }
     /// None if nothing is loaded
     async fn playback(&self) -> Result<Option<Playback>, ProviderError>;
     /// starts a song (or a playlist, for the fallback) right away
@@ -318,6 +359,18 @@ impl Party {
         let mut s = self.searches.lock().unwrap();
         if s.len() >= CACHE_ENTRIES { s.clear(); }
         s.insert(key, (page.clone(), Instant::now()));
+        Ok(page)
+    }
+
+    pub async fn album(&self, uri: &str) -> Result<AlbumPage, ProviderError> {
+        let page = self.provider.album(uri).await?;
+        self.remember_tracks(&page.tracks);
+        Ok(page)
+    }
+
+    pub async fn artist(&self, uri: &str) -> Result<ArtistPage, ProviderError> {
+        let page = self.provider.artist(uri).await?;
+        self.remember_tracks(&page.tracks);
         Ok(page)
     }
 

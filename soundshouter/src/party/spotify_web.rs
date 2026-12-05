@@ -141,13 +141,53 @@ impl SpotifyWeb {
     }
 
     pub async fn search(&self, query: &str, offset: u32) -> Result<SearchPage, ProviderError> {
-        let body = self.get(&format!("/search?type=track&limit={}&offset={}&q={}", PAGE, offset, enc(query))).await?;
+        // artists and albums only with the first page
+        let types = if offset == 0 { "track,artist,album" } else { "track" };
+        let body = self.get(&format!("/search?type={}&limit={}&offset={}&q={}", types, PAGE, offset, enc(query))).await?;
         let tracks = &body["tracks"];
         let items: Vec<Track> = tracks["items"].as_array().map(|a| a.iter().filter_map(parse_track).collect()).unwrap_or_default();
         let total = tracks["total"].as_u64().unwrap_or(0);
         let next_offset = offset + PAGE;
         let next = (tracks["next"].is_string() || (next_offset as u64) < total).then_some(next_offset).filter(|n| *n <= 1000);
-        Ok(SearchPage { items, offset, next })
+        let artists = body["artists"]["items"].as_array().map(|a| a.iter().filter_map(parse_artist).collect()).unwrap_or_default();
+        let albums = body["albums"]["items"].as_array().map(|a| a.iter().filter_map(parse_album).collect()).unwrap_or_default();
+        Ok(SearchPage { items, offset, next, artists, albums })
+    }
+
+    fn id_of<'a>(uri: &'a str, kind: &str) -> Result<&'a str, ProviderError> {
+        uri.strip_prefix(&format!("spotify:{}:", kind)).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()))
+            .ok_or(ProviderError::NotFound)
+    }
+
+    /// An album and its songs (`GET /albums/{id}`; its tracks carry no album, it is added).
+    pub async fn album(&self, uri: &str) -> Result<super::AlbumPage, ProviderError> {
+        let v = self.get(&format!("/albums/{}", Self::id_of(uri, "album")?)).await?;
+        let album = parse_album(&v).ok_or(ProviderError::NotFound)?;
+        let tracks = v["tracks"]["items"].as_array().map(|a| a.iter().filter_map(|t| {
+            let mut t = t.clone();
+            t["album"] = serde_json::json!({ "name": v["name"], "images": v["images"] });
+            parse_track(&t)
+        }).collect()).unwrap_or_default();
+        Ok(super::AlbumPage { album, tracks })
+    }
+
+    /// An artist, its albums and singles, and songs. `GET /artists/{id}/top-tracks` was
+    /// removed in February 2026, so the songs come from a search for the artist.
+    pub async fn artist(&self, uri: &str) -> Result<super::ArtistPage, ProviderError> {
+        let id = Self::id_of(uri, "artist")?;
+        let artist = parse_artist(&self.get(&format!("/artists/{}", id)).await?).ok_or(ProviderError::NotFound)?;
+        let albums = match self.get(&format!("/artists/{}/albums?include_groups=album,single&limit=10", id)).await {
+            Ok(v) => v["items"].as_array().map(|a| a.iter().filter_map(parse_album).collect()).unwrap_or_default(),
+            Err(_) => vec![],
+        };
+        let q = format!("artist:\"{}\"", artist.name.replace('"', ""));
+        let tracks = match self.get(&format!("/search?type=track&limit={}&q={}", PAGE, enc(&q))).await {
+            Ok(v) => v["tracks"]["items"].as_array().map(|a| a.iter().filter_map(parse_track)
+                // only songs where the artist takes part
+                .filter(|t| t.artist.split(", ").any(|a| a == artist.name)).collect()).unwrap_or_default(),
+            Err(_) => vec![],
+        };
+        Ok(super::ArtistPage { artist, albums, tracks })
     }
 
     pub async fn track(&self, uri: &str) -> Result<Track, ProviderError> {
@@ -281,6 +321,28 @@ pub fn parse_playlist(v: &Value) -> Option<super::Playlist> {
     })
 }
 
+fn medium_image(images: &Value) -> Option<String> {
+    let i = images.as_array()?;
+    i.iter().find(|x| x["width"].as_u64().is_some_and(|w| w <= 320)).or(i.first()).and_then(|x| x["url"].as_str()).map(str::to_string)
+}
+
+pub fn parse_artist(v: &Value) -> Option<super::Artist> {
+    let uri = v["uri"].as_str().filter(|u| u.starts_with("spotify:artist:"))?;
+    Some(super::Artist { uri: uri.into(), name: v["name"].as_str().unwrap_or("?").into(), image_url: medium_image(&v["images"]) })
+}
+
+pub fn parse_album(v: &Value) -> Option<super::Album> {
+    let uri = v["uri"].as_str().filter(|u| u.starts_with("spotify:album:"))?;
+    let artists: Vec<&str> = v["artists"].as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect()).unwrap_or_default();
+    Some(super::Album {
+        uri: uri.into(),
+        name: v["name"].as_str().unwrap_or("?").into(),
+        artist: artists.join(", "),
+        image_url: medium_image(&v["images"]),
+        year: v["release_date"].as_str().and_then(|d| d.get(0..4)).map(str::to_string),
+    })
+}
+
 /// A track object of the Web API.
 pub fn parse_track(v: &Value) -> Option<Track> {
     let uri = v["uri"].as_str()?;
@@ -360,11 +422,18 @@ pub mod tests {
         if auth.0 != Some("Bearer app-token") { return Err(rocket::http::Status::Unauthorized); }
         seen.0.lock().unwrap().push(format!("search {} {} {}", q, offset, limit));
         let items: Vec<Value> = (offset..offset + limit).map(track_json).collect();
-        Ok(Json(serde_json::json!({"tracks": {"items": items, "total": 15, "next": null}})))
+        Ok(Json(serde_json::json!({"tracks": {"items": items, "total": 15, "next": null},
+            "artists": {"items": [null, {"uri": "spotify:artist:a1", "name": "Band A", "images": [{"url": "https://i/a1", "width": 300}]}]},
+            "albums": {"items": [{"uri": "spotify:album:al1", "name": "Album", "artists": [{"name": "Band A"}], "release_date": "1999-03-01", "images": []}]}})))
     }
 
     #[get("/v1/search?<q>&<type>", rank = 2)]
     fn search_playlists(q: &str, r#type: &str) -> Json<Value> {
+        if r#type == "track" {
+            // songs of an artist (no offset)
+            return Json(serde_json::json!({"tracks": {"items": [track_json(1), {"uri": "spotify:track:other", "name": "Fremd",
+                "artists": [{"name": "Wer anders"}], "album": {"name": "x"}}]}}));
+        }
         assert_eq!(r#type, "playlist");
         Json(serde_json::json!({"playlists": {"items": [null,
             {"uri": "spotify:playlist:p1", "name": format!("{} Mix", q), "owner": {"display_name": "Spotify"},
@@ -376,6 +445,26 @@ pub mod tests {
         if auth.0 != Some("Bearer user-token") { return Err(rocket::http::Status::Forbidden); }
         assert_eq!(limit, 50);
         Ok(Json(serde_json::json!({"items": [{"uri": "spotify:playlist:mine", "name": "Meine Party", "tracks": {"total": 12}}]})))
+    }
+
+    #[get("/v1/albums/<id>")]
+    fn album(id: &str) -> Result<Json<Value>, rocket::http::Status> {
+        if id != "al1" { return Err(rocket::http::Status::NotFound); }
+        Ok(Json(serde_json::json!({"uri": "spotify:album:al1", "name": "Album", "artists": [{"name": "Band A"}], "release_date": "1999",
+            "images": [{"url": "https://i/al1", "width": 300}],
+            "tracks": {"items": [{"uri": "spotify:track:t1", "name": "Eins", "duration_ms": 1000, "artists": [{"name": "Band A"}]}]}})))
+    }
+
+    #[get("/v1/artists/<id>")]
+    fn artist(id: &str) -> Result<Json<Value>, rocket::http::Status> {
+        if id != "a1" { return Err(rocket::http::Status::NotFound); }
+        Ok(Json(serde_json::json!({"uri": "spotify:artist:a1", "name": "Band A", "images": []})))
+    }
+
+    #[get("/v1/artists/<id>/albums?<include_groups>&<limit>")]
+    fn artist_albums(id: &str, include_groups: &str, limit: u32) -> Json<Value> {
+        assert_eq!((id, include_groups, limit), ("a1", "album,single", 10));
+        Json(serde_json::json!({"items": [{"uri": "spotify:album:al1", "name": "Album", "artists": [{"name": "Band A"}], "images": []}]}))
     }
 
     #[get("/v1/tracks/<id>")]
@@ -401,7 +490,7 @@ pub mod tests {
         let seen = Arc::new(Seen::default());
         let port = crate::test_util::free_port();
         let figment = rocket::Config::figment().merge(("port", port)).merge(("address", "127.0.0.1")).merge(("log_level", "off"));
-        let rocket = rocket::custom(figment).manage(seen.clone()).mount("/", routes![token, search, search_playlists, my_playlists, track, create, items]);
+        let rocket = rocket::custom(figment).manage(seen.clone()).mount("/", routes![token, search, search_playlists, my_playlists, album, artist, artist_albums, track, create, items]);
         rocket::tokio::spawn(async move { let _ = rocket.launch().await; });
         let base = format!("http://127.0.0.1:{}", port);
         for _ in 0..50 {
@@ -432,6 +521,16 @@ pub mod tests {
         assert_eq!(t.image_url.as_deref(), Some("https://i/300"));
         assert_eq!(t.link.as_deref(), Some("https://open.spotify.com/track/abc2"));
         assert_eq!(w.search("daft punk", 10).await.unwrap().next, None, "15 results in total");
+        assert_eq!(page.artists, [crate::party::Artist { uri: "spotify:artist:a1".into(), name: "Band A".into(), image_url: Some("https://i/a1".into()) }]);
+        assert_eq!((page.albums[0].year.as_deref(), page.albums[0].artist.as_str()), (Some("1999"), "Band A"));
+
+        let album = w.album("spotify:album:al1").await.unwrap();
+        assert_eq!((album.tracks[0].title.as_str(), album.tracks[0].album.as_str()), ("Eins", "Album"));
+        assert_eq!(album.tracks[0].image_url.as_deref(), Some("https://i/al1"), "cover of the album");
+        assert_eq!(w.album("spotify:album:zz").await, Err(ProviderError::NotFound));
+        let artist = w.artist("spotify:artist:a1").await.unwrap();
+        assert_eq!(artist.albums.len(), 1);
+        assert_eq!(artist.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Song 1"], "only songs of the artist");
 
         assert_eq!(w.track("spotify:track:abc7").await.unwrap().title, "Song 7");
         assert_eq!(w.track("spotify:track:nope").await, Err(ProviderError::NotFound));

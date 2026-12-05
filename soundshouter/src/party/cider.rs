@@ -60,6 +60,20 @@ pub fn parse_song(v: &Value) -> Option<Track> {
     })
 }
 
+fn parse_apple_artist(v: &Value) -> Option<super::Artist> {
+    let id = v["id"].as_str()?;
+    Some(super::Artist { uri: format!("apple:artists:{}", id), name: v["attributes"]["name"].as_str().unwrap_or("?").into(),
+                         image_url: artwork(&v["attributes"]["artwork"]) })
+}
+
+fn parse_apple_album(v: &Value) -> Option<super::Album> {
+    let id = v["id"].as_str()?;
+    let a = &v["attributes"];
+    Some(super::Album { uri: format!("apple:albums:{}", id), name: a["name"].as_str().unwrap_or("?").into(),
+                        artist: a["artistName"].as_str().unwrap_or("").into(), image_url: artwork(&a["artwork"]),
+                        year: a["releaseDate"].as_str().and_then(|d| d.get(0..4)).map(str::to_string) })
+}
+
 /// A playlist resource of the Apple Music API.
 fn parse_apple_playlist(v: &Value) -> Option<super::Playlist> {
     let id = v["id"].as_str()?;
@@ -146,18 +160,44 @@ impl MusicProvider for Cider {
     }
 
     async fn search(&self, query: &str, offset: u32) -> Result<SearchPage, ProviderError> {
-        let v = self.amapi(&format!("/v1/catalog/{}/search?term={}&types=songs&limit={}&offset={}",
-                                    enc(&self.storefront), enc(query), PAGE, offset)).await?;
+        let types = if offset == 0 { "songs,albums,artists" } else { "songs" };
+        let v = self.amapi(&format!("/v1/catalog/{}/search?term={}&types={}&limit={}&offset={}",
+                                    enc(&self.storefront), enc(query), types, PAGE, offset)).await?;
         let songs = &v["results"]["songs"];
         let items: Vec<Track> = songs["data"].as_array().map(|a| a.iter().filter_map(parse_song).collect()).unwrap_or_default();
         let next = songs["next"].is_string().then_some(offset + PAGE);
-        Ok(SearchPage { items, offset, next })
+        let artists = v["results"]["artists"]["data"].as_array().map(|a| a.iter().filter_map(parse_apple_artist).collect()).unwrap_or_default();
+        let albums = v["results"]["albums"]["data"].as_array().map(|a| a.iter().filter_map(parse_apple_album).collect()).unwrap_or_default();
+        Ok(SearchPage { items, offset, next, artists, albums })
     }
 
     async fn track(&self, uri: &str) -> Result<Track, ProviderError> {
         let id = Self::song_id(uri)?;
         let v = self.amapi(&format!("/v1/catalog/{}/songs/{}", enc(&self.storefront), id)).await?;
         v["data"].as_array().and_then(|a| a.first()).and_then(parse_song).ok_or(ProviderError::NotFound)
+    }
+
+    async fn album(&self, uri: &str) -> Result<super::AlbumPage, ProviderError> {
+        let id = uri.strip_prefix("apple:albums:").filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.'))
+            .ok_or(ProviderError::NotFound)?;
+        let v = self.amapi(&format!("/v1/catalog/{}/albums/{}", enc(&self.storefront), id)).await?;
+        let a = v["data"].as_array().and_then(|d| d.first()).ok_or(ProviderError::NotFound)?;
+        let album = parse_apple_album(a).ok_or(ProviderError::NotFound)?;
+        let tracks = a["relationships"]["tracks"]["data"].as_array().map(|t| t.iter().filter_map(parse_song).collect()).unwrap_or_default();
+        Ok(super::AlbumPage { album, tracks })
+    }
+
+    async fn artist(&self, uri: &str) -> Result<super::ArtistPage, ProviderError> {
+        let id = uri.strip_prefix("apple:artists:").filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()))
+            .ok_or(ProviderError::NotFound)?;
+        let v = self.amapi(&format!("/v1/catalog/{}/artists/{}?include=albums", enc(&self.storefront), id)).await?;
+        let a = v["data"].as_array().and_then(|d| d.first()).ok_or(ProviderError::NotFound)?;
+        let artist = parse_apple_artist(a).ok_or(ProviderError::NotFound)?;
+        let albums = a["relationships"]["albums"]["data"].as_array().map(|t| t.iter().filter_map(parse_apple_album).take(10).collect()).unwrap_or_default();
+        let songs = self.amapi(&format!("/v1/catalog/{}/search?term={}&types=songs&limit={}", enc(&self.storefront), enc(&artist.name), PAGE)).await;
+        let tracks = songs.ok().and_then(|s| s["results"]["songs"]["data"].as_array().map(|d| d.iter().filter_map(parse_song)
+            .filter(|t| t.artist.contains(&artist.name)).collect())).unwrap_or_default();
+        Ok(super::ArtistPage { artist, albums, tracks })
     }
 
     async fn playback(&self) -> Result<Option<Playback>, ProviderError> {
@@ -278,8 +318,13 @@ mod tests {
     fn amapi(_t: Token, body: Json<Value>, m: &State<Arc<Mock>>) -> Result<Json<Value>, rocket::http::Status> {
         let path = body["path"].as_str().unwrap().to_string();
         m.calls.lock().unwrap().push(format!("amapi {}", path));
-        if path.starts_with("/v1/catalog/de/search?term=ab%20ba&types=songs&limit=10&offset=0") {
-            Ok(Json(json!({"results": {"songs": {"data": [song("11"), song("12")], "next": "/v1/catalog/de/search?offset=10"}}})))
+        if path.starts_with("/v1/catalog/de/search?term=ab%20ba&types=songs,albums,artists&limit=10&offset=0") {
+            Ok(Json(json!({"results": {"songs": {"data": [song("11"), song("12")], "next": "/v1/catalog/de/search?offset=10"},
+                "artists": {"data": [{"id": "77", "attributes": {"name": "Band"}}]},
+                "albums": {"data": [{"id": "55", "attributes": {"name": "Album", "artistName": "Band", "releaseDate": "1979-01-01"}}]}}})))
+        } else if path == "/v1/catalog/de/albums/55" {
+            Ok(Json(json!({"data": [{"id": "55", "attributes": {"name": "Album", "artistName": "Band"},
+                "relationships": {"tracks": {"data": [song("11")]}}}]})))
         } else if path == "/v1/catalog/de/songs/11" {
             Ok(Json(json!({"data": {"data": [song("11")]}})))
         } else {
@@ -321,6 +366,9 @@ mod tests {
         assert_eq!((t.uri.as_str(), t.artist.as_str(), t.duration_ms), ("apple:songs:11", "Band", 180000));
         assert_eq!(t.image_url.as_deref(), Some("https://img/300x300.jpg"));
         assert_eq!(c.track("apple:songs:11").await.unwrap().title, "Song 11", "wrapped in data");
+        assert_eq!((page.artists[0].uri.as_str(), page.albums[0].year.as_deref()), ("apple:artists:77", Some("1979")));
+        let album = c.album("apple:albums:55").await.unwrap();
+        assert_eq!((album.album.name.as_str(), album.tracks.len()), ("Album", 1));
         assert_eq!(c.track("apple:songs:99").await, Err(ProviderError::NotFound));
         assert_eq!(c.track("apple:songs:../x").await, Err(ProviderError::NotFound));
 

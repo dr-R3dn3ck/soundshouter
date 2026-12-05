@@ -266,6 +266,8 @@ impl MusicProvider for Soloist {
 
     async fn search(&self, query: &str, offset: u32) -> Result<SearchPage, ProviderError> { self.web.search(query, offset).await }
     async fn track(&self, uri: &str) -> Result<Track, ProviderError> { self.web.track(uri).await }
+    async fn album(&self, uri: &str) -> Result<super::AlbumPage, ProviderError> { self.web.album(uri).await }
+    async fn artist(&self, uri: &str) -> Result<super::ArtistPage, ProviderError> { self.web.artist(uri).await }
 
     async fn playback(&self) -> Result<Option<Playback>, ProviderError> {
         let st = self.state.lock().unwrap().clone();
