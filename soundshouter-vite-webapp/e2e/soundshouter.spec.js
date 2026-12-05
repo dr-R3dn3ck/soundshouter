@@ -29,7 +29,7 @@ test.afterEach(() => {
   expect(browserErrors, 'no JS errors in the browser').toEqual([])
 })
 
-test('page loads and shows all imported sounds', async ({ page }) => {
+test('page loads and shows all imported sounds', async ({ page, request }) => {
   await expect(page.getByText('Soundshouter').first()).toBeVisible()
   // import order depends on the file system, so compare sorted
   await expect.poll(() => sorted(rowNames(page))).toEqual([...ALL_NAMES].sort())
@@ -37,7 +37,9 @@ test('page loads and shows all imported sounds', async ({ page }) => {
 
   const vader = rows(page).filter({ hasText: 'vader' })
   await expect(vader.locator('td').nth(1)).toHaveText('1') // duration in seconds
-  await expect(vader.locator('td').nth(2)).toHaveText('0') // play count
+  // play count as the server has it (leaderboard.spec.js shouts before, depending on the import order)
+  const vaderCount = (await (await request.get('/api/v1/sounds?limit=1000')).json()).find(s => s.name === 'vader').play_count
+  await expect(vader.locator('td').nth(2)).toHaveText(String(vaderCount))
 })
 
 test('search filters by name', async ({ page }) => {
