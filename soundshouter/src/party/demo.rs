@@ -79,6 +79,14 @@ impl Demo {
         st.offset + st.since.map(|s| s.elapsed() * self.speed).unwrap_or_default()
     }
 
+    /// Jumps to a position in the current song (tests).
+    #[cfg(test)]
+    pub fn seek(&self, ms: u32) {
+        let mut st = self.state.lock().unwrap();
+        st.offset = Duration::from_millis(ms as u64);
+        if st.since.is_some() { st.since = Some(Instant::now()); }
+    }
+
     /// Lets the current song end right away (tests).
     pub fn finish_song(&self) {
         let mut st = self.state.lock().unwrap();

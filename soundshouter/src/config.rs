@@ -59,6 +59,10 @@ pub struct Party {
     /// music volume in percent of the normal volume while a sound plays (100 = no ducking)
     #[serde(default = "Party::default_duck_percent")]
     pub(crate) duck_percent: u8,
+    /// downvotes that vote a song out of the queue, or a playing song off after
+    /// two minutes (0 = no voting out); admins can change it in the web app
+    #[serde(default = "Party::default_downvotes")]
+    pub(crate) downvote_threshold: u32,
     /// played when nobody has requested anything (e.g. "spotify:playlist:..."); empty = silence
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) fallback_playlist: Option<String>,
@@ -101,6 +105,7 @@ impl Party {
     fn default_duck_percent() -> u8 { 35 }
     fn default_soloist_ws() -> String { "ws://127.0.0.1:9090".to_string() }
     fn default_true() -> bool { true }
+    fn default_downvotes() -> u32 { 3 }
     fn default_soloist_bin() -> String { "soloist".to_string() }
     fn default_soloist_device() -> String { "Soundshouter".to_string() }
     fn default_cider_url() -> String { "http://127.0.0.1:10767".to_string() }

@@ -218,6 +218,8 @@ pub struct Party {
     duck: std::sync::atomic::AtomicU8,
     /// fallback playlist chosen by an admin (or from the config)
     fallback: Mutex<Option<Playlist>>,
+    /// downvotes that vote a song out (0 = off)
+    downvote_threshold: std::sync::atomic::AtomicU32,
     /// where admin settings (fallback playlist) are kept; none in tests
     settings_path: std::sync::OnceLock<std::path::PathBuf>,
 }
@@ -226,6 +228,8 @@ pub struct Party {
 #[derive(Serialize, Deserialize, Debug, Default)]
 struct Settings {
     fallback: Option<Playlist>,
+    #[serde(default)]
+    downvote_threshold: Option<u32>,
 }
 
 impl Party {
@@ -246,6 +250,7 @@ impl Party {
             fallback: Mutex::new(conf.fallback_playlist.as_deref().map(str::trim).filter(|f| !f.is_empty())
                 .map(|uri| Playlist { uri: uri.to_string(), name: uri.to_string(), ..Default::default() })),
             settings_path: std::sync::OnceLock::new(),
+            downvote_threshold: std::sync::atomic::AtomicU32::new(conf.downvote_threshold),
             conf,
         }
     }
@@ -287,7 +292,10 @@ impl Party {
     pub fn use_settings(&self, path: std::path::PathBuf) {
         if let Ok(text) = std::fs::read_to_string(&path) {
             match serde_json::from_str::<Settings>(&text) {
-                Ok(s) => if s.fallback.is_some() { *self.fallback.lock().unwrap() = s.fallback; },
+                Ok(s) => {
+                    if s.fallback.is_some() { *self.fallback.lock().unwrap() = s.fallback; }
+                    if let Some(t) = s.downvote_threshold { self.downvote_threshold.store(t, std::sync::atomic::Ordering::Relaxed); }
+                }
                 Err(e) => log::warn!("{}: {}", path.display(), e),
             }
         }
@@ -296,14 +304,27 @@ impl Party {
 
     pub fn fallback(&self) -> Option<Playlist> { self.fallback.lock().unwrap().clone() }
 
-    /// Sets (or clears) the fallback playlist; the engine plays it at once if no request plays.
-    pub fn set_fallback(&self, p: Option<Playlist>) {
-        *self.fallback.lock().unwrap() = p.clone();
+    fn save_settings(&self) {
         if let Some(path) = self.settings_path.get() {
-            let text = serde_json::to_string_pretty(&Settings { fallback: p }).unwrap_or_default();
+            let s = Settings { fallback: self.fallback(), downvote_threshold: Some(self.downvote_threshold()) };
+            let text = serde_json::to_string_pretty(&s).unwrap_or_default();
             if let Err(e) = std::fs::write(path, text) { log::warn!("{}: {}", path.display(), e); }
         }
+    }
+
+    /// Sets (or clears) the fallback playlist; the engine plays it at once if no request plays.
+    pub fn set_fallback(&self, p: Option<Playlist>) {
+        *self.fallback.lock().unwrap() = p;
+        self.save_settings();
         self.command(engine::Command::Fallback);
+    }
+
+    pub fn downvote_threshold(&self) -> u32 { self.downvote_threshold.load(std::sync::atomic::Ordering::Relaxed) }
+
+    pub fn set_downvote_threshold(&self, t: u32) {
+        self.downvote_threshold.store(t, std::sync::atomic::Ordering::Relaxed);
+        self.save_settings();
+        self.wake.notify_one();
     }
 
     /// music volume set by an admin or reported by the player

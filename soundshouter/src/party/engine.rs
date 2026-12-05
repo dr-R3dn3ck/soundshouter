@@ -68,6 +68,10 @@ const UNDUCK_AFTER: Duration = Duration::from_millis(700);
 const STATUS_EVERY: Duration = Duration::from_secs(5);
 /// "Musik stoppen" fades the music out over this time before it pauses.
 const FADE_OUT: Duration = Duration::from_secs(5);
+/// A song with enough downvotes plays at least this long, then it is faded out ...
+pub const MIN_PLAY_MS: u32 = 120_000;
+/// ... over this time, and the next one starts.
+const VOTE_OUT_FADE: Duration = Duration::from_secs(4);
 
 pub struct Engine {
     party: Arc<Party>,
@@ -87,6 +91,12 @@ pub struct Engine {
     faded: bool,
     /// how long the music fades out before it stops
     pub fade: Duration,
+    /// the playing song was voted out: fading out since
+    vote_out: Option<Instant>,
+    /// fade time for a voted out song (tests shorten it)
+    pub vote_out_fade: Duration,
+    /// a voted out song plays at least this long
+    pub min_play_ms: u32,
     /// music is lowered for a sound
     ducking: bool,
     quiet_since: Option<Instant>,
@@ -103,7 +113,7 @@ impl Engine {
         let pool = Pool::builder().max_size(2)
             .connection_customizer(Box::new(crate::db::SqliteCustomizer))
             .build_unchecked(ConnectionManager::<SqliteConnection>::new(db_uri));
-        Engine { party, control, events, pool, current: None, foreign_uri: None, paused_by_us: false, resume_needed: false, resume_candidate: None, fade_started: None, faded: false, fade: FADE_OUT,
+        Engine { party, control, events, pool, current: None, foreign_uri: None, paused_by_us: false, resume_needed: false, resume_candidate: None, fade_started: None, faded: false, fade: FADE_OUT, vote_out: None, vote_out_fade: VOTE_OUT_FADE, min_play_ms: MIN_PLAY_MS,
                  ducking: false, quiet_since: None, applied: None, fallback_due: true, retry_at: None,
                  status_at: None, status: ProviderStatus::default() }
     }
@@ -217,6 +227,7 @@ impl Engine {
         let skip = commands.contains(&Command::Skip);
         let mut force_next = false;
         if skip {
+            self.vote_out = None;
             match self.current.take() {
                 Some(c) => {
                     info!("party: song {} skipped by an admin", c.id);
@@ -245,6 +256,37 @@ impl Engine {
                     }
                     pb = provider.playback().await.unwrap_or(pb);
                 }
+            }
+        }
+
+        // voted out: after MIN_PLAY_MS the song fades out and the next one starts
+        if let Some(c) = self.current.clone() {
+            match self.vote_out {
+                None => {
+                    let threshold = self.party.downvote_threshold();
+                    let long_enough = pb.as_ref().is_some_and(|p| p.track.uri == c.uri && p.playing && p.position_ms >= self.min_play_ms);
+                    if threshold > 0 && long_enough {
+                        let id = c.id;
+                        let downs = self.db(move |db| store::downvotes(db, id)).await.unwrap_or(0);
+                        if downs >= threshold as i64 {
+                            info!("party: request {} voted out ({} downvotes)", id, downs);
+                            self.vote_out = Some(Instant::now());
+                        }
+                    }
+                }
+                Some(t) if t.elapsed() >= self.vote_out_fade => {
+                    self.vote_out = None;
+                    let _ = provider.pause().await;
+                    self.apply_volume().await; // back up for the next song
+                    self.current = None;
+                    let id = c.id;
+                    self.db(move |db| store::finish(db, id)).await;
+                    self.changed("queue");
+                    force_next = true;
+                    self.fallback_due = true;
+                    pb = provider.playback().await.unwrap_or(pb);
+                }
+                Some(_) => {}
             }
         }
 
@@ -292,6 +334,7 @@ impl Engine {
                             let id = next.id;
                             self.db(move |db| store::start(db, id)).await;
                             self.current = Some(Current { id, uri: next.uri.clone(), started: Instant::now(), seen_playing: false });
+                            self.vote_out = None;
                             self.foreign_uri = None;
                             self.fallback_due = false;
                             self.retry_at = None;
@@ -368,6 +411,9 @@ impl Engine {
         let Some(music) = self.party.music_volume() else { return };
         let mut target = music as f32 * self.control.master() as f32 / 100.0;
         if self.ducking { target = target * self.party.duck_percent() as f32 / 100.0; }
+        if let Some(t) = self.vote_out {
+            target *= (1.0 - t.elapsed().as_secs_f32() / self.vote_out_fade.as_secs_f32().max(0.001)).max(0.0);
+        }
         if self.faded {
             target = 0.0;
         } else if let Some(t) = self.fade_started {
@@ -600,6 +646,43 @@ mod tests {
         s.party.set_fallback(Some(crate::party::Playlist { uri: "demo:playlist:chill".into(), name: "Chill".into(), ..Default::default() }));
         s.engine.tick().await;
         assert!(calls(&s).is_empty());
+    }
+
+    #[rocket::async_test]
+    async fn a_playing_song_is_voted_out_after_two_minutes() {
+        let mut s = setup(None);
+        s.engine.vote_out_fade = Duration::from_millis(200);
+        s.engine.min_play_ms = 20_000; // the demo songs are shorter than two minutes
+        let a = request(&s, 1, "Anna");
+        request(&s, 2, "Ben");
+        s.engine.tick().await;
+        s.engine.tick().await; // learns the volume (80)
+        s.engine.duck().await;
+        calls(&s);
+        for n in ["X", "Y", "Z"] { store::downvote(&mut s.db.conn(), a, n, 3).unwrap(); }
+        s.engine.tick().await;
+        assert!(calls(&s).is_empty(), "plays at least two minutes");
+
+        s.demo.seek(21_000);
+        s.engine.tick().await; // fade starts
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        s.engine.duck().await;
+        let c = calls(&s);
+        assert!(c.len() == 1 && c[0] != "volume 80" && c[0].starts_with("volume "), "{:?}", c);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["pause", "volume 80", "play demo:track:02"]);
+        assert_eq!(store::history(&mut s.db.conn(), 10).unwrap()[0].id, a);
+
+        // threshold 0: never voted out
+        s.party.set_downvote_threshold(0);
+        let b = store::playing(&mut s.db.conn(), "").unwrap().unwrap().id;
+        for n in ["X", "Y", "Z"] { store::downvote(&mut s.db.conn(), b, n, 0).unwrap(); }
+        s.demo.seek(21_000);
+        s.engine.tick().await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        s.engine.tick().await;
+        assert!(calls(&s).iter().all(|c| !c.starts_with("play")));
     }
 
     #[rocket::async_test]

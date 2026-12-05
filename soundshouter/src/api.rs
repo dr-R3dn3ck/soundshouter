@@ -257,11 +257,11 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
           crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events,
           crate::control::status, crate::control::pause, crate::control::resume, crate::control::shutdown,
           crate::control::get_mixer, crate::control::put_mixer,
-          crate::party::api::party_state, crate::party::api::search, crate::party::api::album, crate::party::api::artist, crate::party::api::request, crate::party::api::vote,
+          crate::party::api::party_state, crate::party::api::search, crate::party::api::album, crate::party::api::artist, crate::party::api::request, crate::party::api::vote, crate::party::api::downvote,
           crate::party::api::unvote, crate::party::api::history, crate::party::api::spotify_callback,
           crate::party::api::admin_state, crate::party::api::set_credentials, crate::party::api::skip,
             crate::party::api::stop, crate::party::api::play, crate::party::api::restart_player,
-            crate::party::api::playlists, crate::party::api::set_fallback,
+            crate::party::api::playlists, crate::party::api::set_fallback, crate::party::api::settings,
           crate::party::api::remove_request, crate::party::api::clear_requests, crate::party::api::spotify_login,
           crate::party::api::spotify_callback_pasted, crate::party::api::spotify_logout, crate::party::api::export),
     components(schemas(Category, SubCategory, Sound, crate::db::models::Upload,
@@ -279,7 +279,8 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
                        crate::party::api::LoginStart, crate::party::api::CallbackBody, crate::party::api::ExportBody,
                        crate::party::api::Exported, crate::party::soloist_proc::PlayerProcess,
                        crate::party::Playlist, crate::party::api::FallbackBody,
-                       crate::party::Artist, crate::party::Album, crate::party::AlbumPage, crate::party::ArtistPage)),
+                       crate::party::Artist, crate::party::Album, crate::party::AlbumPage, crate::party::ArtistPage,
+                       crate::party::store::Downvoted, crate::party::api::PartySettings)),
     modifiers(&AdminSecurity)
 )]
 struct ApiDoc;
@@ -379,11 +380,11 @@ pub fn build_rocket_party(figment: rocket::figment::Figment, conf: Config, contr
             crate::treff::treff_ws, crate::treff::treff_play,
             crate::leaderboard::leaderboard, crate::leaderboard::post_game,
             crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events,
-            crate::party::api::party_state, crate::party::api::search, crate::party::api::album, crate::party::api::artist, crate::party::api::request, crate::party::api::vote,
+            crate::party::api::party_state, crate::party::api::search, crate::party::api::album, crate::party::api::artist, crate::party::api::request, crate::party::api::vote, crate::party::api::downvote,
             crate::party::api::unvote, crate::party::api::history, crate::party::api::spotify_callback,
             crate::party::api::admin_state, crate::party::api::set_credentials, crate::party::api::skip,
             crate::party::api::stop, crate::party::api::play, crate::party::api::restart_player,
-            crate::party::api::playlists, crate::party::api::set_fallback,
+            crate::party::api::playlists, crate::party::api::set_fallback, crate::party::api::settings,
             crate::party::api::remove_request, crate::party::api::clear_requests, crate::party::api::spotify_login,
             crate::party::api::spotify_callback_pasted, crate::party::api::spotify_logout, crate::party::api::export])
         .mount("/", routes![web_app])
@@ -650,7 +651,7 @@ mod tests {
                            "/api/v1/admin/mixer",
                            "/api/v1/admin/party", "/api/v1/admin/party/credentials", "/api/v1/admin/party/export", "/api/v1/admin/party/fallback",
                            "/api/v1/admin/party/play", "/api/v1/admin/party/player/restart", "/api/v1/admin/party/playlists",
-                           "/api/v1/admin/party/requests", "/api/v1/admin/party/requests/{id}", "/api/v1/admin/party/skip",
+                           "/api/v1/admin/party/requests", "/api/v1/admin/party/requests/{id}", "/api/v1/admin/party/settings", "/api/v1/admin/party/skip",
                            "/api/v1/admin/party/spotify/account", "/api/v1/admin/party/spotify/callback", "/api/v1/admin/party/spotify/login",
                            "/api/v1/admin/party/stop",
                            "/api/v1/admin/pause", "/api/v1/admin/resume", "/api/v1/admin/shutdown",
@@ -660,7 +661,7 @@ mod tests {
                            "/api/v1/admin/uploads", "/api/v1/admin/uploads/{id}",
                            "/api/v1/admin/uploads/{id}/approve", "/api/v1/admin/uploads/{id}/audio",
                            "/api/v1/categories", "/api/v1/events", "/api/v1/leaderboard", "/api/v1/leaderboard/{game}",
-                           "/api/v1/party", "/api/v1/party/album", "/api/v1/party/artist", "/api/v1/party/history", "/api/v1/party/requests", "/api/v1/party/requests/{id}/vote",
+                           "/api/v1/party", "/api/v1/party/album", "/api/v1/party/artist", "/api/v1/party/history", "/api/v1/party/requests", "/api/v1/party/requests/{id}/downvote", "/api/v1/party/requests/{id}/vote",
                            "/api/v1/party/search", "/api/v1/party/spotify/callback",
                            "/api/v1/play/{id}", "/api/v1/sounds", "/api/v1/status", "/api/v1/subcategories",
                            "/api/v1/treff/play/{id}", "/api/v1/uploads", "/api/v1/uploads/status"]);

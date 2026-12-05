@@ -32,11 +32,18 @@ pub struct Entry {
     pub link: Option<String>,
     #[diesel(sql_type = Text)]
     pub requested_by: String,
+    /// votes for the song
     #[diesel(sql_type = BigInt)]
     pub votes: i64,
+    /// votes against it (enough of them vote it out)
+    #[diesel(sql_type = BigInt)]
+    pub downvotes: i64,
     /// the nickname of `?me=` has voted for it
     #[diesel(sql_type = Bool)]
     pub voted: bool,
+    /// the nickname of `?me=` has voted against it
+    #[diesel(sql_type = Bool)]
+    pub downvoted: bool,
     #[diesel(sql_type = Nullable<Text>)]
     pub played_at: Option<String>,
 }
@@ -63,8 +70,10 @@ pub struct Requested {
 
 const ENTRY_COLUMNS: &str = "t.id, t.uri, t.title, t.artist, t.album, t.image_url, t.duration_ms, t.link, \
     t.requested_by, t.played_at, \
-    (SELECT COUNT(*) FROM party_vote v WHERE v.track_id = t.id) AS votes, \
-    EXISTS(SELECT 1 FROM party_vote v WHERE v.track_id = t.id AND v.nick = ?1) AS voted";
+    (SELECT COUNT(*) FROM party_vote v WHERE v.track_id = t.id AND v.value > 0) AS votes, \
+    (SELECT COUNT(*) FROM party_vote v WHERE v.track_id = t.id AND v.value < 0) AS downvotes, \
+    EXISTS(SELECT 1 FROM party_vote v WHERE v.track_id = t.id AND v.nick = ?1 AND v.value > 0) AS voted, \
+    EXISTS(SELECT 1 FROM party_vote v WHERE v.track_id = t.id AND v.nick = ?1 AND v.value < 0) AS downvoted";
 
 #[derive(QueryableByName)]
 struct Id {
@@ -120,32 +129,75 @@ pub fn request(c: &mut SqliteConnection, provider: &str, track: &Track, nick: &s
 }
 
 fn add_vote(c: &mut SqliteConnection, id: i32, nick: &str) -> QueryResult<usize> {
-    diesel::sql_query("INSERT OR IGNORE INTO party_vote (track_id, nick) VALUES (?, ?)")
-        .bind::<Integer, _>(id).bind::<Text, _>(nick).execute(c)
+    set_vote(c, id, nick, 1)
 }
 
-fn is_queued(c: &mut SqliteConnection, id: i32) -> QueryResult<bool> {
-    let rows: Vec<Id> = diesel::sql_query("SELECT id FROM party_track WHERE id = ? AND status = 'queued'")
-        .bind::<Integer, _>(id).load(c)?;
-    Ok(!rows.is_empty())
+/// Sets the vote of `nick` (+1 or -1); returns 0 if it was so already.
+fn set_vote(c: &mut SqliteConnection, id: i32, nick: &str, value: i32) -> QueryResult<usize> {
+    diesel::sql_query("INSERT INTO party_vote (track_id, nick, value) VALUES (?1, ?2, ?3) \
+                       ON CONFLICT(track_id, nick) DO UPDATE SET value = ?3 WHERE value <> ?3")
+        .bind::<Integer, _>(id).bind::<Text, _>(nick).bind::<Integer, _>(value).execute(c)
 }
 
-/// Votes for a queued song; returns false if `nick` had voted already.
+fn status_of(c: &mut SqliteConnection, id: i32) -> QueryResult<Option<String>> {
+    #[derive(QueryableByName)]
+    struct S { #[diesel(sql_type = Text)] status: String }
+    let rows: Vec<S> = diesel::sql_query("SELECT status FROM party_track WHERE id = ?").bind::<Integer, _>(id).load(c)?;
+    Ok(rows.into_iter().next().map(|r| r.status))
+}
+
+fn is_open(c: &mut SqliteConnection, id: i32) -> QueryResult<bool> {
+    Ok(matches!(status_of(c, id)?.as_deref(), Some("queued") | Some("playing")))
+}
+
+/// Votes for a queued or playing song; returns false if `nick` had voted for it already.
 pub fn vote(c: &mut SqliteConnection, id: i32, nick: &str) -> Result<bool, StoreError> {
-    if !is_queued(c, id)? { return Err(StoreError::NotFound); }
+    if !is_open(c, id)? { return Err(StoreError::NotFound); }
     Ok(add_vote(c, id, nick)? > 0)
 }
 
-/// Takes a vote back; returns false if there was none.
+/// Result of a vote against a song.
+#[derive(Serialize, ToSchema, Debug, Clone, PartialEq)]
+pub struct Downvoted {
+    /// votes against it now
+    pub downvotes: i64,
+    /// it was voted out of the queue
+    pub removed: bool,
+}
+
+/// Downvotes against a song.
+pub fn downvotes(c: &mut SqliteConnection, id: i32) -> QueryResult<i64> {
+    let rows: Vec<Count> = diesel::sql_query("SELECT COUNT(*) AS n FROM party_vote WHERE track_id = ? AND value < 0")
+        .bind::<Integer, _>(id).load(c)?;
+    Ok(rows.first().map(|r| r.n).unwrap_or(0))
+}
+
+/// Votes against a queued or playing song. A queued song with `threshold` downvotes
+/// leaves the queue (0 = never); a playing one is handled by the engine.
+pub fn downvote(c: &mut SqliteConnection, id: i32, nick: &str, threshold: u32) -> Result<Downvoted, StoreError> {
+    c.immediate_transaction(|c| {
+        let status = status_of(c, id)?;
+        if !matches!(status.as_deref(), Some("queued") | Some("playing")) { return Err(StoreError::NotFound); }
+        set_vote(c, id, nick, -1)?;
+        let n = downvotes(c, id)?;
+        let removed = status.as_deref() == Some("queued") && threshold > 0 && n >= threshold as i64;
+        if removed {
+            diesel::sql_query("UPDATE party_track SET status = 'removed' WHERE id = ?").bind::<Integer, _>(id).execute(c)?;
+        }
+        Ok(Downvoted { downvotes: n, removed })
+    })
+}
+
+/// Takes a vote (for or against) back; returns false if there was none.
 pub fn unvote(c: &mut SqliteConnection, id: i32, nick: &str) -> Result<bool, StoreError> {
-    if !is_queued(c, id)? { return Err(StoreError::NotFound); }
+    if !is_open(c, id)? { return Err(StoreError::NotFound); }
     Ok(diesel::sql_query("DELETE FROM party_vote WHERE track_id = ? AND nick = ?")
         .bind::<Integer, _>(id).bind::<Text, _>(nick).execute(c)? > 0)
 }
 
 /// The queue in playing order; `voted` refers to `me`.
 pub fn queue(c: &mut SqliteConnection, me: &str) -> QueryResult<Vec<Entry>> {
-    diesel::sql_query(format!("SELECT {} FROM party_track t WHERE t.status = 'queued' ORDER BY votes DESC, t.id ASC", ENTRY_COLUMNS))
+    diesel::sql_query(format!("SELECT {} FROM party_track t WHERE t.status = 'queued' ORDER BY votes - downvotes DESC, t.id ASC", ENTRY_COLUMNS))
         .bind::<Text, _>(me).load(c)
 }
 
@@ -270,8 +322,8 @@ mod tests {
         assert_eq!(order(c), ["Song 2", "Song 3"]);
         // a playing song cannot be requested again, it counts as a vote
         assert!(request(c, "demo", &t(1), "Ben", 0).unwrap().duplicate);
-        // votes only for queued songs
-        assert_eq!(vote(c, a.id, "Ben"), Err(StoreError::NotFound));
+        // votes for queued and playing songs, not for played ones
+        assert!(vote(c, a.id, "Cem").unwrap());
 
         start(c, b.id).unwrap(); // the previous one counts as played
         finish(c, b.id).unwrap();
@@ -287,6 +339,36 @@ mod tests {
         assert_eq!(clear(c).unwrap(), 1);
         assert!(queue(c, "").unwrap().is_empty());
         assert!(next(c).unwrap().is_none());
+    }
+
+    #[test]
+    fn songs_are_voted_out() {
+        let db = TestDb::new();
+        let c = &mut db.conn();
+        let a = request(c, "demo", &t(1), "Anna", 0).unwrap().id;
+        let b = request(c, "demo", &t(2), "Ben", 0).unwrap().id;
+        // a downvote replaces the vote of the same nickname, and the order follows up - down
+        assert_eq!(downvote(c, a, "Anna", 3).unwrap(), Downvoted { downvotes: 1, removed: false });
+        let q = queue(c, "anna").unwrap();
+        assert_eq!(q.iter().map(|e| e.id).collect::<Vec<_>>(), [b, a]);
+        assert_eq!((q[1].votes, q[1].downvotes, q[1].voted, q[1].downvoted), (0, 1, false, true));
+        assert_eq!(downvote(c, a, "Anna", 3).unwrap().downvotes, 1, "once per nickname");
+        downvote(c, a, "Cem", 3).unwrap();
+        assert_eq!(downvote(c, a, "Dora", 3).unwrap(), Downvoted { downvotes: 3, removed: true });
+        assert_eq!(queue(c, "").unwrap().len(), 1);
+        assert_eq!(downvote(c, a, "Emil", 3), Err(StoreError::NotFound), "gone");
+
+        // playing songs collect downvotes, the engine decides; threshold 0 = never removed
+        start(c, b).unwrap();
+        assert_eq!(downvote(c, b, "Anna", 1).unwrap(), Downvoted { downvotes: 1, removed: false });
+        assert_eq!(downvotes(c, b).unwrap(), 1);
+        let x = request(c, "demo", &t(3), "Cem", 0).unwrap().id;
+        for n in ["A", "B", "C", "D"] { assert!(!downvote(c, x, n, 0).unwrap().removed); }
+        // voting for it again takes the downvote back
+        assert!(vote(c, x, "A").unwrap());
+        assert_eq!(downvotes(c, x).unwrap(), 3);
+        assert!(unvote(c, x, "B").unwrap());
+        assert_eq!(downvotes(c, x).unwrap(), 2);
     }
 
     #[test]

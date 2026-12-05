@@ -124,6 +124,10 @@ pub struct PartyState {
     pub my_open: i64,
     /// an admin stopped the music
     pub stopped: bool,
+    /// downvotes that vote a song out (0 = off)
+    pub downvote_threshold: u32,
+    /// a playing song is voted out only after this many seconds
+    pub min_play_secs: u32,
 }
 
 #[utoipa::path(get, path = "/api/v1/party",
@@ -133,7 +137,8 @@ pub struct PartyState {
 pub async fn party_state(handle: &State<PartyHandle>, db: Db, me: Option<String>) -> Result<Json<PartyState>, PartyError> {
     let Some(party) = handle.0.as_ref() else {
         return Ok(Json(PartyState { enabled: false, provider: None, provider_label: None, now: None, playing: None,
-                                    queue: vec![], max_open_per_nick: 0, my_open: 0, stopped: false }));
+                                    queue: vec![], max_open_per_nick: 0, my_open: 0, stopped: false,
+                                    downvote_threshold: 0, min_play_secs: 0 }));
     };
     let me = me.and_then(|m| crate::leaderboard::clean_nick(&m)).unwrap_or_default();
     let (queue, playing, my_open) = run_db(&db, move |c| {
@@ -148,6 +153,8 @@ pub async fn party_state(handle: &State<PartyHandle>, db: Db, me: Option<String>
         max_open_per_nick: party.conf.max_open_per_nick,
         my_open,
         stopped: party.is_stopped(),
+        downvote_threshold: party.downvote_threshold(),
+        min_play_secs: super::engine::MIN_PLAY_MS / 1000,
     }))
 }
 
@@ -233,6 +240,25 @@ pub async fn vote(handle: &State<PartyHandle>, db: Db, nick: Nick, id: i32, ip: 
     Ok(Status::NoContent)
 }
 
+#[utoipa::path(post, path = "/api/v1/party/requests/{id}/downvote",
+    params(("id" = i32, Path, description = "request id"), ("X-Nick" = String, Header, description = "percent-encoded nickname (required)")),
+    responses((status = OK, description = "Voted against it (replaces a vote for it); enough downvotes vote a queued song out, a playing one after two minutes", body = store::Downvoted),
+              (status = 400, description = "No valid nickname"), (status = 404, description = "Not queued or playing"), (status = 429, description = "Too fast")))]
+#[post("/party/requests/<id>/downvote")]
+pub async fn downvote(handle: &State<PartyHandle>, db: Db, nick: Nick, id: i32, ip: Option<IpAddr>,
+                      limiter: &State<Limiter>, events: &State<Events>) -> Result<Json<store::Downvoted>, PartyError> {
+    let party = handle.get()?;
+    let nick = nick.0.ok_or(PartyError::BadNick)?;
+    throttle(limiter, ip, "party-vote", party.conf.request_interval_ms / 4)?;
+    let threshold = party.downvote_threshold();
+    let n = nick.clone();
+    let r = run_db(&db, move |c| store::downvote(c, id, &n, threshold)).await?;
+    if r.removed { info!("party: request {} voted out of the queue", id); }
+    events.party("queue");
+    party.wake.notify_one();
+    Ok(Json(r))
+}
+
 #[utoipa::path(delete, path = "/api/v1/party/requests/{id}/vote",
     params(("id" = i32, Path, description = "request id"), ("X-Nick" = String, Header, description = "percent-encoded nickname (required)")),
     responses((status = 204, description = "Vote taken back"), (status = 400, description = "No valid nickname"),
@@ -278,6 +304,8 @@ pub struct AdminPartyState {
     pub max_open_per_nick: u32,
     /// an admin stopped the music
     pub stopped: bool,
+    /// downvotes that vote a song out (0 = off)
+    pub downvote_threshold: u32,
     /// the Soloist process soundshouter runs (Spotify with `soloist_start`)
     pub player: Option<super::soloist_proc::PlayerProcess>,
 }
@@ -318,6 +346,7 @@ pub async fn admin_state(_admin: Admin, handle: &State<PartyHandle>, rocket_conf
         duck_percent: party.duck_percent(),
         max_open_per_nick: party.conf.max_open_per_nick,
         stopped: party.is_stopped(),
+        downvote_threshold: party.downvote_threshold(),
         player: party.provider.player_process(),
     }))
 }
@@ -402,6 +431,27 @@ pub async fn set_fallback(_admin: Admin, handle: &State<PartyHandle>, body: Json
     info!("party: fallback playlist {} ({}) set by an admin", p.name, p.uri);
     party.set_fallback(Some(p.clone()));
     Ok(Json(Some(p)))
+}
+
+#[derive(Deserialize, ToSchema, Debug)]
+pub struct PartySettings {
+    /// downvotes that vote a song out (0 = off, max. 100)
+    pub downvote_threshold: Option<u32>,
+}
+
+#[utoipa::path(put, path = "/api/v1/admin/party/settings", request_body = PartySettings,
+    responses((status = 204, description = "Changed (kept over restarts)"), (status = 401, description = "Wrong secret"),
+              (status = 422, description = "Value too large")),
+    security(("admin_secret" = [])))]
+#[put("/admin/party/settings", data = "<body>")]
+pub fn settings(_admin: Admin, handle: &State<PartyHandle>, body: Json<PartySettings>, events: &State<Events>) -> Result<Status, PartyError> {
+    let party = handle.get()?;
+    if let Some(t) = body.downvote_threshold {
+        if t > 100 { return Err(PartyError::Invalid("Höchstens 100.".into())); }
+        party.set_downvote_threshold(t);
+        events.party("status");
+    }
+    Ok(Status::NoContent)
 }
 
 #[utoipa::path(post, path = "/api/v1/admin/party/stop",
@@ -730,6 +780,20 @@ mod tests {
         assert_eq!((m["music"].as_u64(), m["duck"].as_u64()), (Some(55), Some(20)));
         let a: Value = c.get("/api/v1/admin/party").header(admin()).dispatch().into_json().unwrap();
         assert_eq!(a["duck_percent"], 20);
+
+        // downvotes: threshold from the admin, a queued song is voted out
+        assert_eq!(c.put("/api/v1/admin/party/settings").header(admin()).header(ContentType::JSON)
+            .body(r#"{"downvote_threshold": 2}"#).dispatch().status(), Status::NoContent);
+        assert_eq!(state(&c, "")["downvote_threshold"], 2);
+        let (_, w) = wish(&c, "demo:track:07", "Finn");
+        let wid = w["id"].as_i64().unwrap();
+        let down = |n: &str| c.post(format!("/api/v1/party/requests/{}/downvote", wid)).header(nick(n)).dispatch();
+        assert_eq!(down("Gina").into_json::<Value>().unwrap(), serde_json::json!({"downvotes": 1, "removed": false}));
+        assert_eq!(down("Hans").into_json::<Value>().unwrap()["removed"], true);
+        assert_eq!(down("Ida").status(), Status::NotFound);
+        assert!(state(&c, "")["queue"].as_array().unwrap().iter().all(|e| e["id"] != wid));
+        assert_eq!(c.put("/api/v1/admin/party/settings").header(admin()).header(ContentType::JSON)
+            .body(r#"{"downvote_threshold": 500}"#).dispatch().status(), Status::UnprocessableEntity);
 
         // fallback playlist: list, choose, clear
         let lists: Value = c.get("/api/v1/admin/party/playlists?q=keller").header(admin()).dispatch().into_json().unwrap();
