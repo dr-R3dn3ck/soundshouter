@@ -1,0 +1,491 @@
+//! The party engine: plays the queue on the music service.
+//!
+//! Once a second it asks the provider what is playing. When the requested song that
+//! is playing has ended, it starts the next one (most votes first). Spotify's own queue
+//! is not used, because entries there can neither be removed nor reordered through the
+//! API; the engine starts each song itself. Songs that are not from the party queue
+//! (the fallback playlist, Spotify autoplay, music the host started) are interrupted by
+//! a request at the next song change or shortly before they end.
+//!
+//! It also lowers the music while a sound plays ("ducking", every 200 ms) and pauses
+//! and resumes it with the admin pause of soundshouter.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use diesel::r2d2::{ConnectionManager, Pool};
+use diesel::SqliteConnection;
+use log::{info, warn};
+use rocket::serde::Serialize;
+use rocket::tokio;
+use utoipa::ToSchema;
+
+use super::{now_ms, store, Party, Playback, ProviderStatus, Track};
+use crate::control::Control;
+use crate::events::Events;
+
+/// Requests for the engine from the API.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    /// an admin skips the current song
+    Skip,
+}
+
+/// What is playing, as the web app gets it.
+#[derive(Serialize, ToSchema, Debug, Clone, PartialEq, Default)]
+pub struct NowState {
+    pub track: Option<Track>,
+    pub position_ms: u32,
+    pub playing: bool,
+    /// id of the request that is playing (None: fallback, autoplay, nothing)
+    pub request_id: Option<i32>,
+    /// when position_ms was read (ms since 1970), for the progress bar
+    pub at: u64,
+    pub status: ProviderStatus,
+}
+
+/// A request that the engine started.
+#[derive(Debug, Clone)]
+struct Current {
+    id: i32,
+    uri: String,
+    started: Instant,
+    seen_playing: bool,
+}
+
+type DbPool = Pool<ConnectionManager<SqliteConnection>>;
+
+/// A song counts as finished this close to its end.
+const END_MARGIN_MS: u32 = 2000;
+/// A requested song that never starts playing is given up after this time.
+const START_TIMEOUT: Duration = Duration::from_secs(20);
+/// After a failed start, wait before trying again.
+const RETRY_AFTER: Duration = Duration::from_secs(5);
+/// The music comes back up after the sounds have been quiet this long.
+const UNDUCK_AFTER: Duration = Duration::from_millis(700);
+const STATUS_EVERY: Duration = Duration::from_secs(5);
+
+pub struct Engine {
+    party: Arc<Party>,
+    control: Arc<Control>,
+    events: Events,
+    pool: DbPool,
+    current: Option<Current>,
+    /// last song seen that is not from the party queue
+    foreign_uri: Option<String>,
+    paused_by_us: bool,
+    /// volume before ducking
+    ducked: Option<u8>,
+    quiet_since: Option<Instant>,
+    volume: u8,
+    fallback_due: bool,
+    retry_at: Option<Instant>,
+    status_at: Option<Instant>,
+    status: ProviderStatus,
+}
+
+impl Engine {
+    pub fn new(party: Arc<Party>, control: Arc<Control>, events: Events, db_uri: &str) -> Self {
+        let pool = Pool::builder().max_size(2)
+            .connection_customizer(Box::new(crate::db::SqliteCustomizer))
+            .build_unchecked(ConnectionManager::<SqliteConnection>::new(db_uri));
+        Engine { party, control, events, pool, current: None, foreign_uri: None, paused_by_us: false,
+                 ducked: None, quiet_since: None, volume: 100, fallback_due: true, retry_at: None,
+                 status_at: None, status: ProviderStatus::default() }
+    }
+
+    async fn db<T: Send + 'static>(&self, f: impl FnOnce(&mut SqliteConnection) -> diesel::QueryResult<T> + Send + 'static) -> Option<T> {
+        let pool = self.pool.clone();
+        let r = tokio::task::spawn_blocking(move || {
+            let mut c = pool.get().map_err(|e| e.to_string())?;
+            f(&mut c).map_err(|e| e.to_string())
+        }).await;
+        match r {
+            Ok(Ok(v)) => Some(v),
+            Ok(Err(e)) => { warn!("party: database: {}", e); None }
+            Err(e) => { warn!("party: database task: {}", e); None }
+        }
+    }
+
+    /// Runs until the process ends.
+    pub async fn run(mut self) {
+        self.db(store::finish_all_playing).await;
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut duck = tokio::time::interval(Duration::from_millis(200));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        duck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let party = self.party.clone();
+        loop {
+            tokio::select! {
+                _ = tick.tick() => self.tick().await,
+                _ = duck.tick() => self.duck().await,
+                _ = party.wake.notified() => self.tick().await,
+            }
+        }
+    }
+
+    fn changed(&self, reason: &'static str) { self.events.party(reason); }
+
+    /// One step: commands, pause, end of song, next song, fallback, state for the web app.
+    pub async fn tick(&mut self) {
+        let commands: Vec<Command> = std::mem::take(&mut *self.party.commands.lock().unwrap());
+        let provider = self.party.provider.clone();
+
+        if self.status_at.is_none_or(|t| t.elapsed() >= STATUS_EVERY) {
+            let s = provider.status().await;
+            if s != self.status {
+                self.status = s;
+                self.changed("status");
+            }
+            self.status_at = Some(Instant::now());
+        }
+
+        // admin pause of soundshouter: the music pauses too
+        if self.control.is_paused() {
+            if !self.paused_by_us {
+                self.paused_by_us = true;
+                if self.party.now.lock().unwrap().playing {
+                    if let Err(e) = provider.pause().await { warn!("party: pause: {}", e); }
+                    self.publish(None, true).await;
+                }
+            }
+            return;
+        }
+        if self.paused_by_us {
+            self.paused_by_us = false;
+            let was_playing = self.party.now.lock().unwrap().playing;
+            if was_playing || self.current.is_some() {
+                if let Err(e) = provider.resume().await { warn!("party: resume: {}", e); }
+            }
+        }
+
+        let mut pb = match provider.playback().await {
+            Ok(pb) => pb,
+            Err(e) => {
+                self.publish(None, false).await;
+                if self.status.connected {
+                    warn!("party: player: {}", e);
+                    self.status_at = None; // ask for the status again
+                }
+                return;
+            }
+        };
+        if let Some(v) = pb.as_ref().and_then(|p| p.volume) {
+            if self.ducked.is_none() { self.volume = v; }
+        }
+
+        let skip = commands.contains(&Command::Skip);
+        let mut force_next = false;
+        if skip {
+            match self.current.take() {
+                Some(c) => {
+                    info!("party: song {} skipped by an admin", c.id);
+                    self.db(move |db| store::finish(db, c.id)).await;
+                    force_next = true;
+                    self.changed("queue");
+                    // nothing comes next: stop the song
+                    if self.next().await.is_none() {
+                        let _ = provider.pause().await;
+                        self.fallback_due = true;
+                    }
+                }
+                None => {
+                    if self.next().await.is_some() { force_next = true; } else { let _ = provider.skip().await; }
+                }
+            }
+        }
+
+        // has the requested song ended?
+        if let Some(c) = self.current.as_mut() {
+            let ended = match &pb {
+                Some(p) if p.track.uri == c.uri => {
+                    if p.playing { c.seen_playing = true; }
+                    let near_end = p.track.duration_ms > 0 && p.position_ms + END_MARGIN_MS >= p.track.duration_ms;
+                    // stopped at the end; or back at 0 after it had played (some players
+                    // rewind after the last song); or it never started
+                    !p.playing && (near_end
+                                   || (c.seen_playing && p.position_ms == 0 && c.started.elapsed() > Duration::from_secs(5))
+                                   || (!c.seen_playing && c.started.elapsed() > START_TIMEOUT))
+                }
+                // another song or nothing: ours is over (unless it is just starting)
+                _ => c.seen_playing || c.started.elapsed() > Duration::from_secs(8),
+            };
+            if ended {
+                let id = c.id;
+                self.current = None;
+                self.db(move |db| store::finish(db, id)).await;
+                self.changed("queue");
+                force_next = true;
+                self.fallback_due = true;
+            }
+        }
+
+        // start the next request?
+        if self.current.is_none() && self.retry_at.is_none_or(|t| Instant::now() >= t) {
+            if let Some(next) = self.next().await {
+                let start = force_next || match &pb {
+                    None => true,
+                    Some(p) if !p.playing => true,
+                    Some(p) => {
+                        let changed = self.foreign_uri.as_deref().is_some_and(|u| u != p.track.uri);
+                        let near_end = p.track.duration_ms > 0 && p.position_ms + END_MARGIN_MS + 500 >= p.track.duration_ms;
+                        changed || near_end
+                    }
+                };
+                if start {
+                    match provider.play(&next.uri).await {
+                        Ok(()) => {
+                            info!("party: playing request {} ({} – {}) of {}", next.id, next.artist, next.title, next.requested_by);
+                            let id = next.id;
+                            self.db(move |db| store::start(db, id)).await;
+                            self.current = Some(Current { id, uri: next.uri.clone(), started: Instant::now(), seen_playing: false });
+                            self.foreign_uri = None;
+                            self.fallback_due = false;
+                            self.retry_at = None;
+                            pb = Some(Playback { track: entry_track(&next), position_ms: 0, playing: true, volume: None });
+                            self.changed("queue");
+                        }
+                        Err(e) => {
+                            warn!("party: could not play {}: {}", next.uri, e);
+                            self.retry_at = Some(Instant::now() + RETRY_AFTER);
+                        }
+                    }
+                }
+            } else if self.fallback_due && pb.as_ref().is_none_or(|p| !p.playing) {
+                if let Some(fb) = self.party.conf.fallback_playlist.clone().filter(|f| !f.trim().is_empty()) {
+                    match provider.play(fb.trim()).await {
+                        Ok(()) => info!("party: queue is empty, playing the fallback playlist"),
+                        Err(e) => warn!("party: fallback playlist {}: {}", fb, e),
+                    }
+                }
+                self.fallback_due = false;
+            }
+        }
+        if self.current.is_none() {
+            self.foreign_uri = pb.as_ref().filter(|p| p.playing).map(|p| p.track.uri.clone());
+        }
+        self.publish(pb, false).await;
+    }
+
+    async fn next(&self) -> Option<store::Entry> {
+        self.db(store::next).await.flatten()
+    }
+
+    /// Stores what is playing and tells the browsers when the song or play state changed.
+    async fn publish(&mut self, pb: Option<Playback>, paused: bool) {
+        let request_id = self.current.as_ref().map(|c| c.id);
+        let mut now = self.party.now.lock().unwrap();
+        let next = match pb {
+            Some(p) => NowState { position_ms: p.position_ms, playing: p.playing && !paused, track: Some(p.track),
+                                  request_id, at: now_ms(), status: self.status.clone() },
+            None if paused => NowState { playing: false, at: now_ms(), status: self.status.clone(), ..now.clone() },
+            None => NowState { request_id, at: now_ms(), status: self.status.clone(), ..NowState::default() },
+        };
+        let notable = next.track.as_ref().map(|t| &t.uri) != now.track.as_ref().map(|t| &t.uri)
+            || next.playing != now.playing || next.request_id != now.request_id
+            // a jump (seek) of more than 3 s
+            || (next.position_ms as i64 - (now.position_ms as i64 + (next.at as i64 - now.at as i64))).abs() > 3000 && next.playing;
+        *now = next;
+        drop(now);
+        if notable { self.changed("now"); }
+    }
+
+    /// Lowers the music while a sound plays and raises it again afterwards.
+    pub async fn duck(&mut self) {
+        let percent = self.party.conf.duck_percent;
+        if percent >= 100 { return; }
+        let sound = self.control.playing() > 0;
+        if sound {
+            self.quiet_since = None;
+            let music = self.party.now.lock().unwrap().playing;
+            if self.ducked.is_none() && music {
+                let low = (self.volume as u32 * percent as u32 / 100) as u8;
+                if self.party.provider.set_volume(low).await.is_ok() { self.ducked = Some(self.volume); }
+            }
+        } else if let Some(v) = self.ducked {
+            let since = *self.quiet_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= UNDUCK_AFTER {
+                if let Err(e) = self.party.provider.set_volume(v).await { warn!("party: volume: {}", e); }
+                self.ducked = None;
+                self.quiet_since = None;
+            }
+        }
+    }
+}
+
+fn entry_track(e: &store::Entry) -> Track {
+    Track { uri: e.uri.clone(), title: e.title.clone(), artist: e.artist.clone(), album: e.album.clone(),
+            image_url: e.image_url.clone(), duration_ms: e.duration_ms.max(0) as u32, link: e.link.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::party::demo::Demo;
+    use crate::party::MusicProvider;
+    use crate::party::secrets::Secrets;
+    use crate::test_util::TestDb;
+
+    struct Setup {
+        db: TestDb,
+        demo: Arc<Demo>,
+        party: Arc<Party>,
+        control: Arc<Control>,
+        engine: Engine,
+    }
+
+    fn setup(fallback: Option<&str>) -> Setup {
+        let db = TestDb::new();
+        let demo = Arc::new(Demo::default());
+        let mut conf = crate::config::Party::default();
+        conf.fallback_playlist = fallback.map(str::to_string);
+        let party = Arc::new(Party::new(conf, demo.clone(), Arc::new(Secrets::new([0; 32], &db.uri)), None));
+        let control = Arc::new(Control::default());
+        let engine = Engine::new(party.clone(), control.clone(), Events::default(), &db.uri);
+        Setup { db, demo, party, control, engine }
+    }
+
+    fn request(s: &Setup, n: u32, nick: &str) -> i32 {
+        let t = crate::party::demo::catalog()[n as usize - 1].clone();
+        store::request(&mut s.db.conn(), "demo", &t, nick, 0).unwrap().id
+    }
+
+    fn calls(s: &Setup) -> Vec<String> { std::mem::take(&mut *s.demo.calls.lock().unwrap()) }
+
+    #[rocket::async_test]
+    async fn plays_the_queue_in_vote_order() {
+        let mut s = setup(None);
+        s.engine.tick().await;
+        assert!(calls(&s).is_empty(), "nothing requested, no fallback");
+
+        let a = request(&s, 1, "Anna");
+        let b = request(&s, 2, "Ben");
+        store::vote(&mut s.db.conn(), b, "Cem").unwrap();
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["play demo:track:02"], "most votes first");
+        assert_eq!(store::playing(&mut s.db.conn(), "").unwrap().unwrap().id, b);
+        let now = s.party.now.lock().unwrap().clone();
+        assert_eq!((now.request_id, now.playing), (Some(b), true));
+        assert_eq!(now.track.unwrap().title, "Kabelsalat");
+
+        // still playing: nothing happens
+        s.engine.tick().await;
+        assert!(calls(&s).is_empty());
+
+        s.demo.finish_song();
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["play demo:track:01"]);
+        assert_eq!(store::history(&mut s.db.conn(), 10).unwrap()[0].id, b);
+        assert_eq!(store::playing(&mut s.db.conn(), "").unwrap().unwrap().id, a);
+
+        s.demo.finish_song();
+        s.engine.tick().await;
+        assert!(calls(&s).is_empty());
+        assert!(store::playing(&mut s.db.conn(), "").unwrap().is_none());
+        assert_eq!(s.party.now.lock().unwrap().request_id, None);
+    }
+
+    #[rocket::async_test]
+    async fn a_song_paused_by_the_host_is_not_skipped() {
+        let mut s = setup(None);
+        request(&s, 1, "Anna");
+        request(&s, 2, "Ben");
+        s.engine.tick().await;
+        s.engine.tick().await;
+        calls(&s);
+        s.demo.pause().await.unwrap(); // in the middle of the song
+        calls(&s);
+        s.engine.tick().await;
+        assert!(calls(&s).is_empty());
+    }
+
+    #[rocket::async_test]
+    async fn fallback_playlist_runs_when_nobody_requested_and_is_interrupted_at_the_song_change() {
+        let mut s = setup(Some("demo:playlist:party"));
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["play demo:playlist:party"]);
+        s.engine.tick().await;
+        assert!(calls(&s).is_empty(), "started once");
+
+        // a request waits until the fallback song changes
+        request(&s, 5, "Anna");
+        s.engine.tick().await;
+        assert!(calls(&s).is_empty());
+        s.demo.play("demo:track:03").await.unwrap(); // next song of the playlist
+        calls(&s);
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["play demo:track:05"]);
+
+        // queue empty again after the song: back to the fallback
+        s.demo.finish_song();
+        s.engine.tick().await;
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["play demo:playlist:party"]);
+    }
+
+    #[rocket::async_test]
+    async fn admin_skip_and_pause() {
+        let mut s = setup(None);
+        let a = request(&s, 1, "Anna");
+        request(&s, 2, "Ben");
+        s.engine.tick().await;
+        calls(&s);
+
+        s.party.command(Command::Skip);
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["play demo:track:02"]);
+        assert_eq!(store::history(&mut s.db.conn(), 10).unwrap()[0].id, a);
+
+        // soundshouter paused by an admin: the music pauses and resumes with it
+        s.control.pause();
+        s.engine.tick().await;
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["pause"]);
+        assert!(!s.party.now.lock().unwrap().playing);
+        s.control.resume();
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["resume"]);
+        assert!(s.party.now.lock().unwrap().playing);
+
+        // skipping the last song stops the music
+        s.party.command(Command::Skip);
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["pause"]);
+        // skipping a song that is not a request asks the service to skip
+        s.demo.play("demo:track:09").await.unwrap();
+        calls(&s);
+        s.party.command(Command::Skip);
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["skip"]);
+    }
+
+    #[rocket::async_test]
+    async fn music_is_lowered_while_a_sound_plays() {
+        let mut s = setup(None);
+        request(&s, 1, "Anna");
+        s.engine.tick().await;
+        s.engine.tick().await; // learns the volume (80)
+        calls(&s);
+        s.control.sound_started();
+        s.engine.duck().await;
+        s.engine.duck().await;
+        assert_eq!(calls(&s), ["volume 28"], "35 % of 80, once");
+        s.control.sound_ended();
+        s.engine.duck().await;
+        assert!(calls(&s).is_empty(), "waits a moment before it comes back");
+        tokio::time::sleep(UNDUCK_AFTER + Duration::from_millis(50)).await;
+        s.engine.duck().await;
+        assert_eq!(calls(&s), ["volume 80"]);
+    }
+
+    #[rocket::async_test]
+    async fn a_failed_start_is_retried_later() {
+        let mut s = setup(None);
+        let t = Track { uri: "demo:track:99".into(), title: "Gibt es nicht".into(), ..Default::default() };
+        store::request(&mut s.db.conn(), "demo", &t, "Anna", 0).unwrap();
+        s.engine.tick().await;
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["play demo:track:99"], "not again right away");
+        assert_eq!(store::queue(&mut s.db.conn(), "").unwrap().len(), 1, "stays in the queue");
+    }
+}

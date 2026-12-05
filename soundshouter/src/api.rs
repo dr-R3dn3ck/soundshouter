@@ -255,7 +255,12 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
           crate::categories_admin::change_subcategory, crate::categories_admin::delete_subcategory,
           crate::treff::treff_play, crate::leaderboard::leaderboard, crate::leaderboard::post_game,
           crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events,
-          crate::control::status, crate::control::pause, crate::control::resume, crate::control::shutdown),
+          crate::control::status, crate::control::pause, crate::control::resume, crate::control::shutdown,
+          crate::party::api::party_state, crate::party::api::search, crate::party::api::request, crate::party::api::vote,
+          crate::party::api::unvote, crate::party::api::history, crate::party::api::spotify_callback,
+          crate::party::api::admin_state, crate::party::api::set_credentials, crate::party::api::skip,
+          crate::party::api::remove_request, crate::party::api::clear_requests, crate::party::api::spotify_login,
+          crate::party::api::spotify_callback_pasted, crate::party::api::spotify_logout, crate::party::api::export),
     components(schemas(Category, SubCategory, Sound, crate::db::models::Upload,
                        crate::uploads::UploadFormDoc, crate::uploads::ApproveRequest,
                        crate::uploads::UploadCreated, crate::uploads::StatusRequest, crate::uploads::UploadStatus,
@@ -264,7 +269,12 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
                        crate::categories_admin::CategoryOverview, crate::categories_admin::SubOverview,
                        crate::categories_admin::Rename, crate::categories_admin::SubChange, crate::categories_admin::Merge,
                        crate::leaderboard::Entry, crate::leaderboard::Board, crate::leaderboard::GameResult,
-                       crate::events::PlayEvent, crate::control::ServerStatus, crate::control::ControlEvent)),
+                       crate::events::PlayEvent, crate::control::ServerStatus, crate::control::ControlEvent,
+                       crate::events::PartyEvent, crate::party::Track, crate::party::SearchPage, crate::party::ProviderStatus,
+                       crate::party::engine::NowState, crate::party::store::Entry, crate::party::store::Requested,
+                       crate::party::api::PartyState, crate::party::api::RequestBody, crate::party::api::AdminPartyState,
+                       crate::party::api::LoginStart, crate::party::api::CallbackBody, crate::party::api::ExportBody,
+                       crate::party::api::Exported)),
     modifiers(&AdminSecurity)
 )]
 struct ApiDoc;
@@ -289,6 +299,13 @@ pub fn build_rocket(figment: rocket::figment::Figment, conf: Config) -> rocket::
 
 /// Assembles the API, web app and Swagger UI. `control` is shared with the audio player.
 pub fn build_rocket_with(figment: rocket::figment::Figment, conf: Config, control: Arc<Control>) -> rocket::Rocket<rocket::Build> {
+    let party = crate::party::Party::from_config(&conf);
+    build_rocket_party(figment, conf, control, party)
+}
+
+/// Like [`build_rocket_with`], with a given party state (tests use mocked providers).
+pub fn build_rocket_party(figment: rocket::figment::Figment, conf: Config, control: Arc<Control>,
+                          party: Option<Arc<crate::party::Party>>) -> rocket::Rocket<rocket::Build> {
     use rocket::data::{Limits, ToByteUnit};
     // The client address is used for the rate limits. Rocket would take it from the
     // X-Real-IP header, which any client can set; only trust a header that the
@@ -313,14 +330,27 @@ pub fn build_rocket_with(figment: rocket::figment::Figment, conf: Config, contro
         .limit("file", (max + 1).bytes())
         .limit("data-form", (max + 64 * 1024).bytes());
 
+    let db_uri = conf.general.db_uri.clone();
+    let events = crate::events::Events::default();
+    let engine_party = party.clone();
+    let engine_control = control.clone();
+    let engine_events = events.clone();
     rocket::custom(figment.merge(("limits", limits)))
         .attach(Db::fairing())
+        .attach(rocket::fairing::AdHoc::on_liftoff("party engine", move |_| Box::pin(async move {
+            if let Some(party) = engine_party.filter(|p| p.run_engine) {
+                party.provider.start();
+                let engine = crate::party::engine::Engine::new(party, engine_control, engine_events, &db_uri);
+                rocket::tokio::spawn(engine.run());
+            }
+        })))
+        .manage(crate::party::api::PartyHandle(party))
         .manage(conf)
         .manage(control)
         .manage(throttle)
         .manage(crate::treff::Relay::default())
         .manage(crate::leaderboard::Limiter::default())
-        .manage(crate::events::Events::default())
+        .manage(events)
         .attach(queue::fairing())
         .mount("/api/v1", routes![
             index, sounds, categories, subcategories, play,
@@ -336,7 +366,12 @@ pub fn build_rocket_with(figment: rocket::figment::Figment, conf: Config, contro
             crate::categories_admin::change_subcategory, crate::categories_admin::delete_subcategory,
             crate::treff::treff_ws, crate::treff::treff_play,
             crate::leaderboard::leaderboard, crate::leaderboard::post_game,
-            crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events])
+            crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events,
+            crate::party::api::party_state, crate::party::api::search, crate::party::api::request, crate::party::api::vote,
+            crate::party::api::unvote, crate::party::api::history, crate::party::api::spotify_callback,
+            crate::party::api::admin_state, crate::party::api::set_credentials, crate::party::api::skip,
+            crate::party::api::remove_request, crate::party::api::clear_requests, crate::party::api::spotify_login,
+            crate::party::api::spotify_callback_pasted, crate::party::api::spotify_logout, crate::party::api::export])
         .mount("/", routes![web_app])
         .mount(
             "/",
@@ -598,6 +633,9 @@ mod tests {
         paths.sort();
         assert_eq!(paths, ["/api/v1/admin/categories", "/api/v1/admin/categories/{id}", "/api/v1/admin/categories/{id}/merge",
                            "/api/v1/admin/check", "/api/v1/admin/leaderboard", "/api/v1/admin/leaderboard/{nick}",
+                           "/api/v1/admin/party", "/api/v1/admin/party/credentials", "/api/v1/admin/party/export",
+                           "/api/v1/admin/party/requests", "/api/v1/admin/party/requests/{id}", "/api/v1/admin/party/skip",
+                           "/api/v1/admin/party/spotify/account", "/api/v1/admin/party/spotify/callback", "/api/v1/admin/party/spotify/login",
                            "/api/v1/admin/pause", "/api/v1/admin/resume", "/api/v1/admin/shutdown",
                            "/api/v1/admin/sounds", "/api/v1/admin/sounds/{id}", "/api/v1/admin/sounds/{id}/audio",
                            "/api/v1/admin/sounds/{id}/hide", "/api/v1/admin/sounds/{id}/restore", "/api/v1/admin/sounds/{id}/show",
@@ -605,6 +643,8 @@ mod tests {
                            "/api/v1/admin/uploads", "/api/v1/admin/uploads/{id}",
                            "/api/v1/admin/uploads/{id}/approve", "/api/v1/admin/uploads/{id}/audio",
                            "/api/v1/categories", "/api/v1/events", "/api/v1/leaderboard", "/api/v1/leaderboard/{game}",
+                           "/api/v1/party", "/api/v1/party/history", "/api/v1/party/requests", "/api/v1/party/requests/{id}/vote",
+                           "/api/v1/party/search", "/api/v1/party/spotify/callback",
                            "/api/v1/play/{id}", "/api/v1/sounds", "/api/v1/status", "/api/v1/subcategories",
                            "/api/v1/treff/play/{id}", "/api/v1/uploads", "/api/v1/uploads/status"]);
         for schema in ["Sound", "Category", "SubCategory"] {

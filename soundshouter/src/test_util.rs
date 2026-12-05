@@ -119,6 +119,7 @@ pub fn test_config(db_uri: &str, sound_dir: PathBuf, mqtt_port: u16, topic: &str
         // most tests send many requests from one address; the limits have their own tests
         limits: Some(crate::config::Limits { play_interval_ms: 0, upload_interval_secs: 0, ..Default::default() }),
         player: None,
+        party: None,
     }
 }
 

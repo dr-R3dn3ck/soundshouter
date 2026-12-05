@@ -10,6 +10,7 @@ Wer kennt das nicht - Du sitzt mit deinen Dudes bei einer gepflegten Partie Mens
 * **Uploads mit Freigabe**: Jeder kann Sounds hochladen und zuschneiden, ein Admin gibt sie frei oder lehnt sie ab. Admins können Sounds zurückziehen, kürzen, umsortieren und Kategorien verwalten.
 * **Admin-Steuerung**: Wiedergabe pausieren und fortsetzen, Server beenden.
 * **MQTT-Queue**: Der eingebettete Broker nimmt Sound-IDs entgegen, z. B. von Hardware-Buttons (ESP32 und Ähnliches).
+* **Party-Modus**: Gäste wünschen sich per Nickname Songs von Spotify (oder experimentell Apple Music) und voten, der soundshouter spielt die Warteschlange ab und senkt die Musik, wenn ein Sound kommt.
 * **Spiele**: ein verstecktes Jump'n'Run (Logo fünfmal antippen oder Konami-Code) und "Kellerkind".
 
 Eingabemethoden:
@@ -178,6 +179,48 @@ ip_header = "X-Real-IP"
 
 Ohne Proxy darf das nicht gesetzt sein, sonst kann jeder Client seine Adresse fälschen und die Limits umgehen. Der Proxy muss SSE (`/api/v1/events`) und WebSockets (`/api/v1/treff/ws`) durchreichen.
 
+## Party-Modus
+
+Die Gäste suchen in der Web-App unter **Party** nach Songs, wünschen sie sich unter ihrem Nickname und voten für die Wünsche der anderen. Der soundshouter führt die Warteschlange selbst (meiste Votes zuerst, dann wer zuerst gefragt hat) und benutzt den Musikdienst nur als Abspieler. Regeln: jeder Song nur einmal in der Warteschlange (nochmal wünschen zählt als Vote), höchstens `max_open_per_nick` offene Wünsche pro Nick. Während ein Sound läuft, wird die Musik auf `duck_percent` Prozent abgesenkt; die Admin-Pause pausiert die Musik mit. Admins können Songs überspringen und Wünsche löschen. Gespielte Songs lassen sich als CSV herunterladen und bei Spotify als private Playlist speichern.
+
+```toml
+[party]
+enabled = true
+provider = "spotify"          # "spotify", "cider" (Apple Music, experimentell) oder "demo"
+max_open_per_nick = 3
+duck_percent = 35
+fallback_playlist = "spotify:playlist:..."   # läuft, wenn niemand etwas wünscht (optional)
+```
+
+Mit `provider = "demo"` lässt sich alles ohne Musikdienst ausprobieren (erfundene Songs, es wird nichts abgespielt).
+
+Zugangsdaten trägt der Gastgeber unter **Admin > Party** ein. Sie werden verschlüsselt in der Datenbank gespeichert (ChaCha20-Poly1305, Schlüssel in `party.key` neben der `config.toml`) und nie wieder angezeigt. Es werden nie Passwörter gespeichert, nur API-Schlüssel und Tokens, die sich beim Dienst jederzeit widerrufen lassen. Ohne `party.key` (z. B. nach einem Restore nur der Datenbank) müssen sie neu eingetragen werden.
+
+Rechtliches in Kurzform: Spotify und Apple Music erlauben nur private, nicht kommerzielle Nutzung. Eine Party unter Bekannten passt, eine öffentliche Veranstaltung nicht.
+
+### Spotify
+
+Braucht **Spotify Premium** des Gastgebers.
+
+1. **Spotify Soloist** installieren, Spotifys offiziellen Player für Linux (x86_64, aarch64, armv7, auch Raspberry Pi): [developer.spotify.com/documentation/soloist](https://developer.spotify.com/documentation/soloist/tutorials/getting-started). Im [Developer Dashboard](https://developer.spotify.com/dashboard/soloist) einen Soloist-API-Key erzeugen. Soloist-Builds laufen 90 Tage nach dem Build-Datum ab und dürfen nicht weitergegeben werden, deshalb liefert der soundshouter ihn nicht mit.
+2. Soloist mit lokaler WebSocket-API starten (nur auf 127.0.0.1, die API hat keine Anmeldung), z. B. als Dienst mit `deploy/soloist.service`:
+   ```bash
+   soloist --device-name "Soundshouter" --api-key "$SOLOIST_API_KEY" --ws 127.0.0.1:9090
+   ```
+   Soloist spielt über PipeWire (Fallback PulseAudio). Auf Raspberry Pi OS Lite also PipeWire installieren; dann laufen Sounds und Musik über dieselben Lautsprecher.
+3. In der Spotify-App einmal das Gerät "Soundshouter" auswählen, damit Soloist angemeldet ist.
+4. Für die Suche im [Developer Dashboard](https://developer.spotify.com/dashboard) eine eigene App anlegen (Web API) und Client-ID und Client-Secret unter **Admin > Party** eintragen. Jede Installation braucht eine eigene App: Spotify vergibt keine gemeinsamen Zugänge mehr.
+5. Optional, für **Als Playlist speichern**: in der App die Redirect-URI eintragen, die unter Admin > Party angezeigt wird (`http://127.0.0.1:<port>/api/v1/party/spotify/callback`; Spotify erlaubt ohne HTTPS nur 127.0.0.1), dann **Spotify-Konto verbinden**. Läuft der soundshouter auf einem anderen Rechner (Pi), zeigt der Browser nach dem Login einen Fehler: die Adresse aus der Adresszeile in das Feld unter Admin > Party kopieren. Gespeichert wird nur das Refresh-Token.
+
+### Apple Music (experimentell)
+
+Apple bietet keinen offiziellen Weg, Apple Music auf einem Linux-Server abzuspielen. Der soundshouter kann aber [Cider](https://cidercollective.itch.io/cider) steuern, einen inoffiziellen Apple-Music-Client mit lokaler API. Einschränkungen: nur x86_64 mit grafischer Sitzung (nicht auf dem Raspberry Pi), nicht von Apple freigegeben, kann jederzeit brechen. Gesucht wird über Ciders Zugang mit dem Login des Gastgebers, ein Apple-Developer-Konto ist nicht nötig. Playlist-Export gibt es hier nicht, die CSV-Liste schon.
+
+1. Cider installieren, mit Apple Music anmelden, unter *Settings > Connectivity* die API aktivieren und unter *Manage External Application Access* ein App-Token anlegen.
+2. `provider = "cider"` setzen (ggf. `cider_url`, Standard `http://127.0.0.1:10767`, und `cider_storefront`, Standard `de`) und das App-Token unter **Admin > Party** eintragen.
+
+Auf dem Pi bleibt für Apple Music nur AirPlay mit [shairport-sync](https://github.com/mikebrady/shairport-sync): Der Pi wird zum AirPlay-Lautsprecher, die Gäste streamen vom iPhone, eine gemeinsame Warteschlange gibt es dabei nicht.
+
 # Entwicklung
 
 ```bash
@@ -201,8 +244,10 @@ Die CI (`.github/workflows/ci.yml`) führt bei jedem Push und Pull Request alle 
 ```
 soundshouter/               Server (Rust): Rocket-API, rumqttd-Broker, Audio-Player (rodio), SQLite (Diesel)
 soundshouter-vite-webapp/   Web-App (Vue 3, Vite, Tailwind), wird in den Server eingebettet
-deploy/                     systemd-Unit
+deploy/                     systemd-Units (soundshouter, Spotify Soloist)
 ci/                         Build-Skript für die Release-Binaries
 ```
 
 Ein `POST /api/v1/play/<id>` legt die ID auf das MQTT-Topic, der Audio-Player im selben Prozess spielt sie ab. Externe MQTT-Clients nehmen denselben Weg.
+
+Der Party-Modus liegt in `soundshouter/src/party/`: Warteschlange in SQLite (`store.rs`), Abspiel-Logik (`engine.rs`, fragt den Player jede Sekunde, startet den nächsten Song, Ducking), Provider hinter dem Trait `MusicProvider` (`soloist.rs` + `spotify_web.rs`, `cider.rs`, `demo.rs`), verschlüsselte Zugangsdaten (`secrets.rs`).

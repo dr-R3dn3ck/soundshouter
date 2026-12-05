@@ -47,11 +47,23 @@ pub struct SoundChange {
     pub change: &'static str,
 }
 
-/// Broadcast channels of play events, sound changes and pause/resume (managed by Rocket).
-pub struct Events(broadcast::Sender<PlayEvent>, broadcast::Sender<SoundChange>, broadcast::Sender<ControlEvent>);
+/// The party queue or what is playing changed: browsers reload `/party` (event `party`).
+#[derive(Serialize, ToSchema, Debug, Clone, PartialEq)]
+pub struct PartyEvent {
+    /// queue, now or status
+    pub reason: &'static str,
+}
+
+/// Broadcast channels of play events, sound changes, pause/resume and the party
+/// (managed by Rocket; the party engine has a clone).
+#[derive(Clone)]
+pub struct Events(broadcast::Sender<PlayEvent>, broadcast::Sender<SoundChange>, broadcast::Sender<ControlEvent>,
+                  broadcast::Sender<PartyEvent>);
 
 impl Default for Events {
-    fn default() -> Self { Events(broadcast::channel(64).0, broadcast::channel(16).0, broadcast::channel(16).0) }
+    fn default() -> Self {
+        Events(broadcast::channel(64).0, broadcast::channel(16).0, broadcast::channel(16).0, broadcast::channel(32).0)
+    }
 }
 
 impl Events {
@@ -62,6 +74,8 @@ impl Events {
     pub fn subscribe_control(&self) -> broadcast::Receiver<ControlEvent> { self.2.subscribe() }
     /// playback was paused or resumed by an admin
     pub fn control(&self, paused: bool) { let _ = self.2.send(ControlEvent { paused }); }
+    pub fn subscribe_party(&self) -> broadcast::Receiver<PartyEvent> { self.3.subscribe() }
+    pub fn party(&self, reason: &'static str) { let _ = self.3.send(PartyEvent { reason }); }
 }
 
 /// No control characters, at most 50 characters.
@@ -94,7 +108,7 @@ pub async fn announce(db: &Db, events: &Events, limiter: &Limiter, ip: Option<Ip
 #[utoipa::path(
     get,
     path = "/api/v1/events",
-    responses((status = OK, description = "Server-Sent Events: `play` with a PlayEvent as JSON for every accepted play request, `sounds` with a SoundChange when an admin changes a sound, `control` with a ControlEvent at the start and when playback is paused or resumed",
+    responses((status = OK, description = "Server-Sent Events: `play` with a PlayEvent as JSON for every accepted play request, `sounds` with a SoundChange when an admin changes a sound, `control` with a ControlEvent at the start and when playback is paused or resumed, `party` with a PartyEvent when the party queue or the song changes",
                content_type = "text/event-stream", body = PlayEvent))
 )]
 #[get("/events")]
@@ -102,6 +116,7 @@ pub fn events(events: &State<Events>, control: &State<std::sync::Arc<Control>>, 
     let mut rx = events.subscribe();
     let mut changes = events.subscribe_changes();
     let mut controls = events.subscribe_control();
+    let mut party = events.subscribe_party();
     let paused = control.is_paused();
     EventStream! {
         // a browser that connects (or reconnects) learns the current state first
@@ -121,6 +136,11 @@ pub fn events(events: &State<Events>, control: &State<std::sync::Arc<Control>>, 
                 msg = controls.recv() => match msg {
                     Ok(c) => Event::json(&c).event("control"),
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                msg = party.recv() => match msg {
+                    Ok(p) => Event::json(&p).event("party"),
+                    Err(broadcast::error::RecvError::Lagged(_)) => Event::json(&PartyEvent { reason: "queue" }).event("party"),
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 _ = &mut shutdown => break,

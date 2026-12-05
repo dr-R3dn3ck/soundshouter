@@ -1,0 +1,246 @@
+//! Party mode: a shared music queue for the guests.
+//!
+//! Guests search a music service, request songs under their nickname and vote for the
+//! songs of others. Soundshouter keeps the queue itself (SQLite, [`store`]) and only
+//! uses the music service as a player ([`MusicProvider`]): the [`engine`] starts the
+//! song with the most votes when the previous one has ended, lowers the music while a
+//! sound plays ("ducking") and pauses it when an admin pauses playback.
+//!
+//! Providers:
+//! - [`soloist`]: Spotify, played by the official headless player "Spotify Soloist"
+//!   (local WebSocket API); search and playlist export through the Spotify Web API
+//!   ([`spotify_web`]). Needs Spotify Premium of the host.
+//! - [`cider`]: Apple Music through the local API of the Cider client (experimental,
+//!   unofficial, x86_64 desktop only).
+//! - [`demo`]: a made-up catalog without a music service, to try the party mode out.
+
+pub mod api;
+pub mod cider;
+pub mod demo;
+pub mod engine;
+pub mod secrets;
+pub mod soloist;
+pub mod spotify_web;
+pub mod store;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rocket::serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::config::Config;
+use secrets::Secrets;
+
+/// A song of the music service.
+#[derive(Serialize, Deserialize, ToSchema, Debug, Clone, PartialEq, Default)]
+pub struct Track {
+    /// provider specific id, e.g. `spotify:track:...`, `apple:songs:...`, `demo:track:...`
+    pub uri: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub image_url: Option<String>,
+    pub duration_ms: u32,
+    /// page of the song at the music service
+    pub link: Option<String>,
+}
+
+/// One page of search results.
+#[derive(Serialize, ToSchema, Debug, Clone, PartialEq, Default)]
+pub struct SearchPage {
+    pub items: Vec<Track>,
+    pub offset: u32,
+    /// offset of the next page, if there may be more
+    pub next: Option<u32>,
+}
+
+/// What the music service is playing right now.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Playback {
+    pub track: Track,
+    pub position_ms: u32,
+    pub playing: bool,
+    /// 0–100, if known
+    pub volume: Option<u8>,
+}
+
+/// State of the connection to the music service.
+#[derive(Serialize, ToSchema, Debug, Clone, PartialEq, Default)]
+pub struct ProviderStatus {
+    /// the player is reachable
+    pub connected: bool,
+    /// the player can play (logged in, device ready)
+    pub ready: bool,
+    /// search works (credentials set)
+    pub search: bool,
+    /// German text for the admin if something is missing
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProviderError {
+    /// the player or service is not reachable
+    Unavailable(String),
+    /// credentials missing or rejected
+    NotConfigured(String),
+    /// the song is not known to the service
+    NotFound,
+    /// the service refused the request
+    Failed(String),
+}
+
+impl std::fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProviderError::Unavailable(m) | ProviderError::NotConfigured(m) | ProviderError::Failed(m) => f.write_str(m),
+            ProviderError::NotFound => f.write_str("nicht gefunden"),
+        }
+    }
+}
+
+/// A music service that plays the party queue.
+#[rocket::async_trait]
+pub trait MusicProvider: Send + Sync {
+    /// "spotify", "cider" or "demo"
+    fn id(&self) -> &'static str;
+    /// name shown in the web app
+    fn label(&self) -> &'static str;
+    /// true if `uri` is a song of this provider
+    fn accepts(&self, uri: &str) -> bool;
+    /// starts background work (connections); called once the server runs
+    fn start(&self) {}
+    async fn status(&self) -> ProviderStatus;
+    async fn search(&self, query: &str, offset: u32) -> Result<SearchPage, ProviderError>;
+    async fn track(&self, uri: &str) -> Result<Track, ProviderError>;
+    /// None if nothing is loaded
+    async fn playback(&self) -> Result<Option<Playback>, ProviderError>;
+    /// starts a song (or a playlist, for the fallback) right away
+    async fn play(&self, uri: &str) -> Result<(), ProviderError>;
+    async fn pause(&self) -> Result<(), ProviderError>;
+    async fn resume(&self) -> Result<(), ProviderError>;
+    /// skips a song that is not from the party queue (fallback playlist, autoplay)
+    async fn skip(&self) -> Result<(), ProviderError>;
+    async fn set_volume(&self, percent: u8) -> Result<(), ProviderError>;
+}
+
+/// Max. cached search pages / songs.
+const CACHE_ENTRIES: usize = 500;
+const CACHE_TTL: Duration = Duration::from_secs(600);
+
+/// Shared party state (managed by Rocket, also used by the engine).
+pub struct Party {
+    pub conf: crate::config::Party,
+    pub provider: Arc<dyn MusicProvider>,
+    pub secrets: Arc<Secrets>,
+    /// Spotify Web API (search, playlist export), only with the Spotify provider
+    pub spotify: Option<Arc<spotify_web::SpotifyWeb>>,
+    /// what is playing, written by the engine
+    pub now: Mutex<engine::NowState>,
+    /// wakes the engine up (new request, admin action)
+    pub wake: rocket::tokio::sync::Notify,
+    pub commands: Mutex<Vec<engine::Command>>,
+    /// songs seen in search results, so a request needs no extra lookup
+    tracks: Mutex<HashMap<String, (Track, Instant)>>,
+    searches: Mutex<HashMap<(String, u32), (SearchPage, Instant)>>,
+    /// running Spotify login: (state, code verifier, started)
+    pub oauth: Mutex<Option<(String, String, Instant)>>,
+    /// start the engine with the server (off in API tests that check the queue itself)
+    pub run_engine: bool,
+}
+
+impl Party {
+    pub fn new(conf: crate::config::Party, provider: Arc<dyn MusicProvider>, secrets: Arc<Secrets>,
+               spotify: Option<Arc<spotify_web::SpotifyWeb>>) -> Self {
+        Party {
+            conf, provider, secrets, spotify,
+            now: Mutex::new(engine::NowState::default()),
+            wake: rocket::tokio::sync::Notify::new(),
+            commands: Mutex::new(Vec::new()),
+            tracks: Mutex::new(HashMap::new()),
+            searches: Mutex::new(HashMap::new()),
+            oauth: Mutex::new(None),
+            run_engine: true,
+        }
+    }
+
+    /// Builds the party state from the config; None if party mode is off.
+    pub fn from_config(conf: &Config) -> Option<Arc<Party>> {
+        let pc = conf.party()?;
+        let key_path = pc.key_file.clone().unwrap_or_else(|| secrets::default_key_path(&conf.general.db_uri));
+        let secrets = match Secrets::from_key_file(&key_path, &conf.general.db_uri) {
+            Ok(s) => Arc::new(s),
+            Err(e) => {
+                log::error!("party mode disabled: key file {}: {}", key_path.display(), e);
+                return None;
+            }
+        };
+        let (provider, spotify): (Arc<dyn MusicProvider>, _) = match pc.provider.as_str() {
+            "spotify" => {
+                let web = Arc::new(spotify_web::SpotifyWeb::new(secrets.clone()));
+                (Arc::new(soloist::Soloist::new(&pc.soloist_ws, web.clone())), Some(web))
+            }
+            "cider" => (Arc::new(cider::Cider::new(&pc.cider_url, &pc.cider_storefront, secrets.clone())), None),
+            "demo" => (Arc::new(demo::Demo::default()), None),
+            other => {
+                log::error!("party mode disabled: unknown provider {:?} (spotify, cider or demo)", other);
+                return None;
+            }
+        };
+        log::info!("party mode on, provider {}", provider.id());
+        Some(Arc::new(Party::new(pc, provider, secrets, spotify)))
+    }
+
+    /// Asks the engine to do something soon.
+    pub fn command(&self, c: engine::Command) {
+        self.commands.lock().unwrap().push(c);
+        self.wake.notify_one();
+    }
+
+    pub fn remember_tracks(&self, tracks: &[Track]) {
+        let now = Instant::now();
+        let mut m = self.tracks.lock().unwrap();
+        if m.len() + tracks.len() > CACHE_ENTRIES {
+            m.retain(|_, (_, at)| now.duration_since(*at) < CACHE_TTL);
+            if m.len() + tracks.len() > CACHE_ENTRIES { m.clear(); }
+        }
+        for t in tracks { m.insert(t.uri.clone(), (t.clone(), now)); }
+    }
+
+    pub fn known_track(&self, uri: &str) -> Option<Track> {
+        self.tracks.lock().unwrap().get(uri).filter(|(_, at)| at.elapsed() < CACHE_TTL).map(|(t, _)| t.clone())
+    }
+
+    /// Search with a short cache (the Spotify Web API has a rate limit).
+    pub async fn search(&self, query: &str, offset: u32) -> Result<SearchPage, ProviderError> {
+        let key = (query.to_lowercase(), offset);
+        if let Some((page, at)) = self.searches.lock().unwrap().get(&key) {
+            if at.elapsed() < CACHE_TTL { return Ok(page.clone()); }
+        }
+        let page = self.provider.search(query, offset).await?;
+        self.remember_tracks(&page.items);
+        let mut s = self.searches.lock().unwrap();
+        if s.len() >= CACHE_ENTRIES { s.clear(); }
+        s.insert(key, (page.clone(), Instant::now()));
+        Ok(page)
+    }
+
+    /// The song for a request: from the search cache or asked from the provider.
+    pub async fn lookup(&self, uri: &str) -> Result<Track, ProviderError> {
+        if let Some(t) = self.known_track(uri) { return Ok(t); }
+        let t = self.provider.track(uri).await?;
+        self.remember_tracks(std::slice::from_ref(&t));
+        Ok(t)
+    }
+}
+
+/// Shortens a text from a music service for the database / the web app.
+pub fn clip(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
+}
+
+/// Milliseconds since 1970.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
