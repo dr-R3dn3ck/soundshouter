@@ -65,6 +65,18 @@ pub struct Party {
     /// address of the Spotify Soloist WebSocket API (`soloist --ws 127.0.0.1:9090`)
     #[serde(default = "Party::default_soloist_ws")]
     pub(crate) soloist_ws: String,
+    /// soundshouter starts and watches Soloist itself (false: Soloist runs on its own)
+    #[serde(default = "Party::default_true")]
+    pub(crate) soloist_start: bool,
+    /// the Soloist program: a path, or a name searched in PATH
+    #[serde(default = "Party::default_soloist_bin")]
+    pub(crate) soloist_bin: String,
+    /// name of the Spotify Connect device
+    #[serde(default = "Party::default_soloist_device")]
+    pub(crate) soloist_device: String,
+    /// base folder for Soloist's data (XDG_DATA_HOME of the process); default: Soloist's own
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) soloist_data_dir: Option<PathBuf>,
     /// redirect URI registered in the Spotify developer app (for "save as playlist");
     /// must be http://127.0.0.1:<port>/... or https
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,6 +100,9 @@ impl Party {
     fn default_search_interval_ms() -> u64 { 300 }
     fn default_duck_percent() -> u8 { 35 }
     fn default_soloist_ws() -> String { "ws://127.0.0.1:9090".to_string() }
+    fn default_true() -> bool { true }
+    fn default_soloist_bin() -> String { "soloist".to_string() }
+    fn default_soloist_device() -> String { "Soundshouter".to_string() }
     fn default_cider_url() -> String { "http://127.0.0.1:10767".to_string() }
     fn default_cider_storefront() -> String { "de".to_string() }
 }
@@ -502,6 +517,9 @@ secret = ""
 # duck_percent = 35
 # fallback_playlist = "spotify:playlist:..."
 # soloist_ws = "ws://127.0.0.1:9090"
+# soloist_start = true          # soundshouter starts Soloist itself
+# soloist_bin = "soloist"       # path or name in PATH
+# soloist_device = "Soundshouter"
 # spotify_redirect_uri = "http://127.0.0.1:8000/api/v1/party/spotify/callback"
 # cider_url = "http://127.0.0.1:10767"
 # cider_storefront = "de"

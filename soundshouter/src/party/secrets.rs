@@ -23,6 +23,7 @@ pub const SPOTIFY_CLIENT_ID: &str = "spotify_client_id";
 pub const SPOTIFY_CLIENT_SECRET: &str = "spotify_client_secret";
 pub const SPOTIFY_REFRESH_TOKEN: &str = "spotify_refresh_token";
 pub const CIDER_APP_TOKEN: &str = "cider_app_token";
+pub const SOLOIST_API_KEY: &str = "soloist_api_key";
 
 /// Encrypts and decrypts with the party key, reads and writes `party_secret`.
 pub struct Secrets {

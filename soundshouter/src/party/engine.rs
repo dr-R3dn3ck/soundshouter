@@ -74,6 +74,8 @@ pub struct Engine {
     /// last song seen that is not from the party queue
     foreign_uri: Option<String>,
     paused_by_us: bool,
+    /// music was playing when it was paused: resume it afterwards
+    resume_needed: bool,
     /// volume before ducking
     ducked: Option<u8>,
     quiet_since: Option<Instant>,
@@ -89,7 +91,7 @@ impl Engine {
         let pool = Pool::builder().max_size(2)
             .connection_customizer(Box::new(crate::db::SqliteCustomizer))
             .build_unchecked(ConnectionManager::<SqliteConnection>::new(db_uri));
-        Engine { party, control, events, pool, current: None, foreign_uri: None, paused_by_us: false,
+        Engine { party, control, events, pool, current: None, foreign_uri: None, paused_by_us: false, resume_needed: false,
                  ducked: None, quiet_since: None, volume: 100, fallback_due: true, retry_at: None,
                  status_at: None, status: ProviderStatus::default() }
     }
@@ -140,23 +142,24 @@ impl Engine {
             self.status_at = Some(Instant::now());
         }
 
-        // admin pause of soundshouter: the music pauses too
-        if self.control.is_paused() {
+        // admin pause of soundshouter, or the music stopped in Admin > Party
+        if self.control.is_paused() || self.party.is_stopped() {
             if !self.paused_by_us {
                 self.paused_by_us = true;
-                if self.party.now.lock().unwrap().playing {
+                self.resume_needed = self.party.now.lock().unwrap().playing;
+                if self.resume_needed {
                     if let Err(e) = provider.pause().await { warn!("party: pause: {}", e); }
-                    self.publish(None, true).await;
                 }
+                self.publish(None, true).await;
             }
             return;
         }
         if self.paused_by_us {
             self.paused_by_us = false;
-            let was_playing = self.party.now.lock().unwrap().playing;
-            if was_playing || self.current.is_some() {
+            if self.resume_needed || self.current.is_some() {
                 if let Err(e) = provider.resume().await { warn!("party: resume: {}", e); }
             }
+            self.resume_needed = false;
         }
 
         let mut pb = match provider.playback().await {
@@ -421,6 +424,42 @@ mod tests {
         s.engine.tick().await;
         s.engine.tick().await;
         assert_eq!(calls(&s), ["play demo:playlist:party"]);
+    }
+
+    #[rocket::async_test]
+    async fn admins_stop_and_start_the_music() {
+        let mut s = setup(Some("demo:playlist:party"));
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["play demo:playlist:party"]);
+        s.engine.tick().await;
+
+        // stop: the fallback pauses, requests wait
+        assert!(s.party.set_stopped(true));
+        assert!(!s.party.set_stopped(true), "stopped already");
+        s.engine.tick().await;
+        request(&s, 4, "Anna");
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["pause"]);
+        assert!(!s.party.now.lock().unwrap().playing);
+
+        // start: the paused music resumes, the request follows at the next song change
+        s.party.set_stopped(false);
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["resume"]);
+        s.demo.finish_song();
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["play demo:track:04"]);
+
+        // stopped while nothing plays: start plays the next request right away
+        let mut s = setup(None);
+        s.party.set_stopped(true);
+        s.engine.tick().await;
+        request(&s, 6, "Ben");
+        s.engine.tick().await;
+        assert!(calls(&s).is_empty(), "nothing was playing: nothing to pause");
+        s.party.set_stopped(false);
+        s.engine.tick().await;
+        assert_eq!(calls(&s), ["play demo:track:06"]);
     }
 
     #[rocket::async_test]

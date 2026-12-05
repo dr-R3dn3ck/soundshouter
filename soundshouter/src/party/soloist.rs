@@ -57,12 +57,19 @@ pub struct Soloist {
     state: Arc<Mutex<State>>,
     tx: mpsc::UnboundedSender<Cmd>,
     rx: Mutex<Option<mpsc::UnboundedReceiver<Cmd>>>,
+    process: Option<Arc<super::soloist_proc::SoloistProcess>>,
 }
 
 impl Soloist {
     pub fn new(url: &str, web: Arc<SpotifyWeb>) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        Soloist { url: url.to_string(), web, state: Arc::new(Mutex::new(State::default())), tx, rx: Mutex::new(Some(rx)) }
+        Soloist { url: url.to_string(), web, state: Arc::new(Mutex::new(State::default())), tx, rx: Mutex::new(Some(rx)), process: None }
+    }
+
+    /// soundshouter starts and watches the Soloist process itself.
+    pub fn with_process(mut self, p: Option<Arc<super::soloist_proc::SoloistProcess>>) -> Self {
+        self.process = p;
+        self
     }
 
     async fn send(&self, msg: Value) -> Result<(), ProviderError> {
@@ -233,6 +240,7 @@ impl MusicProvider for Soloist {
 
     fn start(&self) {
         if let Some(rx) = self.rx.lock().unwrap().take() {
+            if let Some(p) = &self.process { tokio::spawn(p.clone().run()); }
             tokio::spawn(connection(self.url.clone(), self.state.clone(), rx));
         }
     }
@@ -240,8 +248,13 @@ impl MusicProvider for Soloist {
     async fn status(&self) -> ProviderStatus {
         let st = self.state.lock().unwrap().clone();
         let search = self.web.has_credentials().await;
+        let process = self.process.as_ref().map(|p| p.info());
         let message = if !st.connected {
-            Some(format!("Spotify Soloist ist unter {} nicht erreichbar. Läuft soloist mit --ws?", self.url))
+            match process.filter(|p| p.state != "running") {
+                Some(p) => Some(p.message),
+                None if self.process.is_some() => Some("Soloist startet, Verbindung wird aufgebaut …".into()),
+                None => Some(format!("Spotify Soloist ist unter {} nicht erreichbar. Läuft soloist mit --ws?", self.url)),
+            }
         } else if !st.logged_in {
             Some(format!("Soloist läuft, ist aber nicht angemeldet: In der Spotify-App einmal das Gerät „{}“ auswählen.",
                          st.device_name.as_deref().unwrap_or("Soundshouter")))
@@ -276,6 +289,10 @@ impl MusicProvider for Soloist {
     async fn skip(&self) -> Result<(), ProviderError> { self.command("skip_next", json!({})).await }
     async fn set_volume(&self, percent: u8) -> Result<(), ProviderError> {
         self.command("set_volume", json!({ "volume": percent.min(100) })).await
+    }
+    fn player_process(&self) -> Option<super::soloist_proc::PlayerProcess> { self.process.as_ref().map(|p| p.info()) }
+    fn restart_player(&self) -> bool {
+        match &self.process { Some(p) => { p.restart(); true } None => false }
     }
 }
 

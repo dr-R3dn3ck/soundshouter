@@ -12,7 +12,7 @@ rumqttd = { version = "0.20.0", default-features = false }
 rumqttc = { version = "0.25.1", default-features = false }
 config = "0.15.19"
 rodio = "0.23.0"
-tokio = "1.49.0"
+tokio = { version = "1.49.0", features = ["process"] }
 diesel = { version = "2.3.5", features = ["sqlite", "r2d2", "returning_clauses_for_sqlite_3_35"] }
 dotenvy = "0.15.7"
 log = "0.4.29"
@@ -38,6 +38,8 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 chacha20poly1305 = "0.10"
 base64 = "0.22"
 sha2 = "0.10"
+# party mode: Soloist child process ends with soundshouter (prctl PR_SET_PDEATHSIG)
+libc = "0.2"
 # only for the `bundled-sqlite` feature; the version must match diesel's
 libsqlite3-sys = { version = "0.40", optional = true, features = ["bundled"] }
 

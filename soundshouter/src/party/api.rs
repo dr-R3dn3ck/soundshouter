@@ -122,6 +122,8 @@ pub struct PartyState {
     pub max_open_per_nick: u32,
     /// open requests of `?me=`
     pub my_open: i64,
+    /// an admin stopped the music
+    pub stopped: bool,
 }
 
 #[utoipa::path(get, path = "/api/v1/party",
@@ -131,7 +133,7 @@ pub struct PartyState {
 pub async fn party_state(handle: &State<PartyHandle>, db: Db, me: Option<String>) -> Result<Json<PartyState>, PartyError> {
     let Some(party) = handle.0.as_ref() else {
         return Ok(Json(PartyState { enabled: false, provider: None, provider_label: None, now: None, playing: None,
-                                    queue: vec![], max_open_per_nick: 0, my_open: 0 }));
+                                    queue: vec![], max_open_per_nick: 0, my_open: 0, stopped: false }));
     };
     let me = me.and_then(|m| crate::leaderboard::clean_nick(&m)).unwrap_or_default();
     let (queue, playing, my_open) = run_db(&db, move |c| {
@@ -145,6 +147,7 @@ pub async fn party_state(handle: &State<PartyHandle>, db: Db, me: Option<String>
         playing, queue,
         max_open_per_nick: party.conf.max_open_per_nick,
         my_open,
+        stopped: party.is_stopped(),
     }))
 }
 
@@ -250,11 +253,15 @@ pub struct AdminPartyState {
     pub fallback_playlist: Option<String>,
     pub duck_percent: u8,
     pub max_open_per_nick: u32,
+    /// an admin stopped the music
+    pub stopped: bool,
+    /// the Soloist process soundshouter runs (Spotify with `soloist_start`)
+    pub player: Option<super::soloist_proc::PlayerProcess>,
 }
 
 fn credentials_for(provider: &str) -> Vec<String> {
     match provider {
-        "spotify" => vec![secrets::SPOTIFY_CLIENT_ID.into(), secrets::SPOTIFY_CLIENT_SECRET.into()],
+        "spotify" => vec![secrets::SOLOIST_API_KEY.into(), secrets::SPOTIFY_CLIENT_ID.into(), secrets::SPOTIFY_CLIENT_SECRET.into()],
         "cider" => vec![secrets::CIDER_APP_TOKEN.into()],
         _ => vec![],
     }
@@ -287,6 +294,8 @@ pub async fn admin_state(_admin: Admin, handle: &State<PartyHandle>, rocket_conf
         fallback_playlist: party.conf.fallback_playlist.clone(),
         duck_percent: party.conf.duck_percent,
         max_open_per_nick: party.conf.max_open_per_nick,
+        stopped: party.is_stopped(),
+        player: party.provider.player_process(),
     }))
 }
 
@@ -309,6 +318,7 @@ pub async fn set_credentials(_admin: Admin, handle: &State<PartyHandle>,
         }
         values.push((name, v));
     }
+    let names: Vec<String> = values.iter().map(|(n, _)| n.clone()).collect();
     let p = party.clone();
     rocket::tokio::task::spawn_blocking(move || {
         for (name, v) in &values {
@@ -319,6 +329,7 @@ pub async fn set_credentials(_admin: Admin, handle: &State<PartyHandle>,
         Ok::<_, diesel::result::Error>(())
     }).await.map_err(|e| PartyError::Internal(e.to_string()))?.map_err(|e| PartyError::Internal(e.to_string()))?;
     if let Some(web) = &party.spotify { web.forget_tokens(); }
+    if names.iter().any(|n| n == secrets::SOLOIST_API_KEY) { party.provider.restart_player(); }
     info!("party: credentials changed by an admin");
     Ok(Status::NoContent)
 }
@@ -330,6 +341,41 @@ pub async fn set_credentials(_admin: Admin, handle: &State<PartyHandle>,
 pub fn skip(_admin: Admin, handle: &State<PartyHandle>) -> Result<Status, PartyError> {
     handle.get()?.command(Command::Skip);
     Ok(Status::NoContent)
+}
+
+#[utoipa::path(post, path = "/api/v1/admin/party/stop",
+    responses((status = 204, description = "Music stopped (requests still queue up)"), (status = 401, description = "Wrong secret")),
+    security(("admin_secret" = [])))]
+#[post("/admin/party/stop")]
+pub fn stop(_admin: Admin, handle: &State<PartyHandle>, events: &State<Events>) -> Result<Status, PartyError> {
+    if handle.get()?.set_stopped(true) {
+        info!("party: music stopped by an admin");
+        events.party("now");
+    }
+    Ok(Status::NoContent)
+}
+
+#[utoipa::path(post, path = "/api/v1/admin/party/play",
+    responses((status = 204, description = "Music started again: paused music resumes, else the next request plays"),
+              (status = 401, description = "Wrong secret")),
+    security(("admin_secret" = [])))]
+#[post("/admin/party/play")]
+pub fn play(_admin: Admin, handle: &State<PartyHandle>, events: &State<Events>) -> Result<Status, PartyError> {
+    if handle.get()?.set_stopped(false) {
+        info!("party: music started by an admin");
+        events.party("now");
+    }
+    Ok(Status::NoContent)
+}
+
+#[utoipa::path(post, path = "/api/v1/admin/party/player/restart",
+    responses((status = 204, description = "The player (Soloist) is restarted"), (status = 401, description = "Wrong secret"),
+              (status = 422, description = "soundshouter does not run the player")),
+    security(("admin_secret" = [])))]
+#[post("/admin/party/player/restart")]
+pub fn restart_player(_admin: Admin, handle: &State<PartyHandle>) -> Result<Status, PartyError> {
+    if handle.get()?.provider.restart_player() { Ok(Status::NoContent) }
+    else { Err(PartyError::Invalid("Der Soundshouter startet hier keinen Player.".into())) }
 }
 
 #[utoipa::path(delete, path = "/api/v1/admin/party/requests/{id}",
@@ -610,6 +656,16 @@ mod tests {
         assert_eq!(c.delete("/api/v1/admin/party/requests").header(admin()).dispatch().status(), Status::NoContent);
         assert!(state(&c, "")["queue"].as_array().unwrap().is_empty());
         assert_eq!(c.post("/api/v1/admin/party/skip").header(admin()).dispatch().status(), Status::NoContent);
+
+        // stop and start the music
+        assert_eq!(c.post("/api/v1/admin/party/stop").dispatch().status(), Status::Unauthorized);
+        assert_eq!(c.post("/api/v1/admin/party/stop").header(admin()).dispatch().status(), Status::NoContent);
+        assert_eq!(state(&c, "")["stopped"], true);
+        assert_eq!(wish(&c, "demo:track:05", "Emil").0, Status::Ok, "requests still queue up");
+        assert_eq!(c.post("/api/v1/admin/party/play").header(admin()).dispatch().status(), Status::NoContent);
+        assert_eq!(state(&c, "")["stopped"], false);
+        assert_eq!(c.post("/api/v1/admin/party/player/restart").header(admin()).dispatch().status(), Status::UnprocessableEntity,
+                   "the demo has no player process");
         assert_eq!(c.get("/api/v1/party/history").dispatch().into_json::<Value>().unwrap(), serde_json::json!([]));
     }
 

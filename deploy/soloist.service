@@ -1,4 +1,5 @@
 # systemd user unit for Spotify Soloist, the player of the party mode (provider "spotify").
+# Only needed with soloist_start = false: by default soundshouter starts Soloist itself.
 #
 # Soloist itself is not shipped with soundshouter (builds expire after 90 days and may
 # not be redistributed): download it from developer.spotify.com/documentation/soloist.

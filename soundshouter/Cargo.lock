@@ -3621,6 +3621,7 @@ dependencies = [
  "directories",
  "dotenvy",
  "futures-util",
+ "libc",
  "libsqlite3-sys",
  "log",
  "log4rs",

@@ -202,15 +202,15 @@ Rechtliches in Kurzform: Spotify und Apple Music erlauben nur private, nicht kom
 
 Braucht **Spotify Premium** des Gastgebers.
 
-1. **Spotify Soloist** installieren, Spotifys offiziellen Player für Linux (x86_64, aarch64, armv7, auch Raspberry Pi): [developer.spotify.com/documentation/soloist](https://developer.spotify.com/documentation/soloist/tutorials/getting-started). Im [Developer Dashboard](https://developer.spotify.com/dashboard/soloist) einen Soloist-API-Key erzeugen. Soloist-Builds laufen 90 Tage nach dem Build-Datum ab und dürfen nicht weitergegeben werden, deshalb liefert der soundshouter ihn nicht mit.
-2. Soloist mit lokaler WebSocket-API starten (nur auf 127.0.0.1, die API hat keine Anmeldung), z. B. als Dienst mit `deploy/soloist.service`:
-   ```bash
-   soloist --device-name "Soundshouter" --api-key "$SOLOIST_API_KEY" --ws 127.0.0.1:9090
-   ```
-   Soloist spielt über PipeWire (Fallback PulseAudio). Auf Raspberry Pi OS Lite also PipeWire installieren; dann laufen Sounds und Musik über dieselben Lautsprecher.
-3. In der Spotify-App einmal das Gerät "Soundshouter" auswählen, damit Soloist angemeldet ist.
+1. **Spotify Soloist** installieren, Spotifys offiziellen Player für Linux (x86_64, aarch64, armv7, auch Raspberry Pi): [developer.spotify.com/documentation/soloist](https://developer.spotify.com/documentation/soloist/tutorials/getting-started), z. B. nach `/usr/local/bin/soloist`. Soloist-Builds laufen 90 Tage nach dem Build-Datum ab und dürfen nicht weitergegeben werden, deshalb liefert der soundshouter ihn nicht mit.
+2. Im [Soloist-Dashboard](https://developer.spotify.com/dashboard/soloist) einen API-Key erzeugen und unter **Admin > Party** eintragen. Der soundshouter startet und überwacht Soloist dann selbst (`soloist_start = true`, Standard): Er gibt den Key per `soloist setup-api-key` über stdin weiter, damit er nicht in der Prozessliste steht, startet Soloist nach Abstürzen neu und meldet einen abgelaufenen Build. Den Zustand und die letzten Meldungen zeigt Admin > Party. Soloist spielt über PipeWire (Fallback PulseAudio); auf Raspberry Pi OS Lite also PipeWire installieren.
+3. Einmalig in der Spotify-App (Handy oder Desktop) beim Lautsprecher-Symbol das Gerät "Soundshouter" auswählen. Damit meldet sich Soloist mit dem Konto an; das lässt sich bei Spotify nicht anders lösen.
 4. Für die Suche im [Developer Dashboard](https://developer.spotify.com/dashboard) eine eigene App anlegen (Web API) und Client-ID und Client-Secret unter **Admin > Party** eintragen. Jede Installation braucht eine eigene App: Spotify vergibt keine gemeinsamen Zugänge mehr.
 5. Optional, für **Als Playlist speichern**: in der App die Redirect-URI eintragen, die unter Admin > Party angezeigt wird (`http://127.0.0.1:<port>/api/v1/party/spotify/callback`; Spotify erlaubt ohne HTTPS nur 127.0.0.1), dann **Spotify-Konto verbinden**. Läuft der soundshouter auf einem anderen Rechner (Pi), zeigt der Browser nach dem Login einen Fehler: die Adresse aus der Adresszeile in das Feld unter Admin > Party kopieren. Gespeichert wird nur das Refresh-Token.
+
+Abgespielt wird von selbst: Sobald Soloist angemeldet ist, läuft der Wunsch mit den meisten Votes. Mit **Musik stoppen / Musik starten** (Admin > Party und im Party-Tab für Admins) hält der Gastgeber die Musik an, ohne den soundshouter zu pausieren; Wünsche werden weiter gesammelt.
+
+Soll Soloist lieber getrennt laufen (z. B. mit `deploy/soloist.service`), `soloist_start = false` setzen und Soloist mit `--ws 127.0.0.1:9090` starten.
 
 ### Apple Music (experimentell)
 

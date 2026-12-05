@@ -20,6 +20,7 @@ pub mod demo;
 pub mod engine;
 pub mod secrets;
 pub mod soloist;
+pub mod soloist_proc;
 pub mod spotify_web;
 pub mod store;
 
@@ -123,6 +124,10 @@ pub trait MusicProvider: Send + Sync {
     /// skips a song that is not from the party queue (fallback playlist, autoplay)
     async fn skip(&self) -> Result<(), ProviderError>;
     async fn set_volume(&self, percent: u8) -> Result<(), ProviderError>;
+    /// the player process soundshouter runs, if any
+    fn player_process(&self) -> Option<soloist_proc::PlayerProcess> { None }
+    /// restarts that process; false if there is none
+    fn restart_player(&self) -> bool { false }
 }
 
 /// Max. cached search pages / songs.
@@ -148,6 +153,8 @@ pub struct Party {
     pub oauth: Mutex<Option<(String, String, Instant)>>,
     /// start the engine with the server (off in API tests that check the queue itself)
     pub run_engine: bool,
+    /// an admin stopped the music (Admin > Party); requests still queue up
+    pub stopped: std::sync::atomic::AtomicBool,
 }
 
 impl Party {
@@ -162,6 +169,7 @@ impl Party {
             searches: Mutex::new(HashMap::new()),
             oauth: Mutex::new(None),
             run_engine: true,
+            stopped: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -179,7 +187,13 @@ impl Party {
         let (provider, spotify): (Arc<dyn MusicProvider>, _) = match pc.provider.as_str() {
             "spotify" => {
                 let web = Arc::new(spotify_web::SpotifyWeb::new(secrets.clone()));
-                (Arc::new(soloist::Soloist::new(&pc.soloist_ws, web.clone())), Some(web))
+                let process = pc.soloist_start.then(|| soloist_proc::SoloistProcess::new(soloist_proc::ProcConfig {
+                    bin: pc.soloist_bin.clone(),
+                    device_name: pc.soloist_device.clone(),
+                    ws_addr: soloist_proc::ws_addr(&pc.soloist_ws),
+                    data_dir: pc.soloist_data_dir.clone(),
+                }, secrets.clone()));
+                (Arc::new(soloist::Soloist::new(&pc.soloist_ws, web.clone()).with_process(process)), Some(web))
             }
             "cider" => (Arc::new(cider::Cider::new(&pc.cider_url, &pc.cider_storefront, secrets.clone())), None),
             "demo" => (Arc::new(demo::Demo::default()), None),
@@ -190,6 +204,15 @@ impl Party {
         };
         log::info!("party mode on, provider {}", provider.id());
         Some(Arc::new(Party::new(pc, provider, secrets, spotify)))
+    }
+
+    pub fn is_stopped(&self) -> bool { self.stopped.load(std::sync::atomic::Ordering::Acquire) }
+
+    /// Stops or starts the music; returns false if it was so already.
+    pub fn set_stopped(&self, stop: bool) -> bool {
+        let changed = self.stopped.swap(stop, std::sync::atomic::Ordering::AcqRel) != stop;
+        if changed { self.wake.notify_one(); }
+        changed
     }
 
     /// Asks the engine to do something soon.
