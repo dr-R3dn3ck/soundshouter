@@ -38,6 +38,8 @@ struct State {
     timestamp_ms: u64,
     speed: f64,
     volume: Option<u8>,
+    /// what the song is played from (album, playlist), with its name
+    context: Option<super::Playlist>,
 }
 
 struct Pending {
@@ -176,11 +178,13 @@ fn handle(v: &Value, state: &Mutex<State>, pending: &mut VecDeque<Pending>) {
         "playback_state" => {
             st.status = v["status"].as_str().unwrap_or("idle").to_string();
             st.item = parse_entity(&v["item"]);
+            st.context = parse_context(&v["context"]);
             set_position(&mut st, &v["position"]);
             st.volume = v["volume"].as_u64().map(|x| x.min(100) as u8);
             if let Some(a) = v["is_active"].as_bool() { st.is_active = a; }
         }
         "track_changed" => st.item = parse_entity(&v["item"]),
+        "context_changed" => st.context = parse_context(&v["context"]),
         "playback_changed" => st.status = v["status"].as_str().unwrap_or("idle").to_string(),
         "position_sync" => set_position(&mut st, &v["position"]),
         "volume_changed" => st.volume = v["volume"].as_u64().map(|x| x.min(100) as u8),
@@ -208,6 +212,21 @@ fn handle(v: &Value, state: &Mutex<State>, pending: &mut VecDeque<Pending>) {
         }
         _ => {}
     }
+}
+
+/// The context entity of a playlist (Spotify's own mixes have no Web API access, but
+/// Soloist knows their names).
+pub fn parse_context(v: &Value) -> Option<super::Playlist> {
+    let uri = v["uri"].as_str().filter(|u| u.starts_with("spotify:playlist:"))?;
+    let d = &v["decorations"];
+    let name = d["identity"]["name"].as_str().filter(|n| !n.is_empty())?;
+    let covers = d["visual_identity"]["cover"].as_array();
+    let image = covers.and_then(|c| c.iter().find(|x| x["size"] == "default").or(c.first()))
+        .and_then(|x| x["url"].as_str()).map(str::to_string);
+    let owner = d["creators"].as_array().and_then(|c| c.first())
+        .and_then(|c| c["entity"]["decorations"]["identity"]["name"].as_str()).map(str::to_string);
+    Some(super::Playlist { uri: uri.into(), name: name.into(), owner, tracks: None, image_url: image,
+                           link: uri.strip_prefix("spotify:playlist:").map(|id| format!("https://open.spotify.com/playlist/{}", id)) })
 }
 
 /// A Soloist entity (`decorations.*`) as a track; None for no entity, ads etc.
@@ -299,6 +318,7 @@ impl MusicProvider for Soloist {
         }
     }
     async fn playlist(&self, input: &str) -> Result<super::Playlist, ProviderError> { self.web.playlist(input).await }
+    fn playing_context(&self) -> Option<super::Playlist> { self.state.lock().unwrap().context.clone() }
     fn player_process(&self) -> Option<super::soloist_proc::PlayerProcess> { self.process.as_ref().map(|p| p.info()) }
     fn restart_player(&self) -> bool {
         match &self.process { Some(p) => { p.restart(); true } None => false }
@@ -421,6 +441,15 @@ mod tests {
         assert!(matches!(s.play("spotify:track:x").await, Err(ProviderError::Unavailable(_))));
         let st = s.status().await;
         assert!(!st.connected && st.message.unwrap().contains("nicht erreichbar"));
+    }
+
+    #[test]
+    fn playlist_names_come_from_the_context() {
+        let ctx = json!({"uri": "spotify:playlist:37i9dQZF1EIx", "entity_type": "playlist", "decorations": {
+            "identity": {"name": "Daily Mix 1"}, "visual_identity": {"cover": [{"url": "https://i/mix", "size": "default"}]}}});
+        let p = parse_context(&ctx).unwrap();
+        assert_eq!((p.name.as_str(), p.image_url.as_deref()), ("Daily Mix 1", Some("https://i/mix")));
+        assert!(parse_context(&json!({"uri": "spotify:album:x", "decorations": {"identity": {"name": "A"}}})).is_none());
     }
 
     #[test]

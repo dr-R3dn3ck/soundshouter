@@ -410,7 +410,9 @@ pub fn skip(_admin: Admin, handle: &State<PartyHandle>) -> Result<Status, PartyE
 pub async fn playlists(_admin: Admin, handle: &State<PartyHandle>, q: Option<&str>) -> Result<Json<Vec<super::Playlist>>, PartyError> {
     let party = handle.get()?;
     let q = q.map(|q| super::clip(q, 100));
-    Ok(Json(party.provider.playlists(q.as_deref()).await?))
+    let list = party.provider.playlists(q.as_deref()).await?;
+    party.remember_playlists(&list);
+    Ok(Json(list))
 }
 
 #[derive(Deserialize, ToSchema, Debug)]
@@ -436,7 +438,8 @@ pub async fn set_fallback(_admin: Admin, handle: &State<PartyHandle>, body: Json
         return Ok(Json(None));
     }
     // an added playlist is taken as it is, else the service looks it up
-    let saved = party.saved_playlists().into_iter().find(|p| p.uri == input);
+    let saved = party.saved_playlists().into_iter().find(|p| p.uri == input && p.name != p.uri)
+        .or_else(|| party.known_playlist(input));
     let p = match saved {
         Some(p) => p,
         None => party.provider.playlist(input).await

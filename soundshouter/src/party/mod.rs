@@ -181,6 +181,8 @@ pub trait MusicProvider: Send + Sync {
     async fn playlists(&self, _query: Option<&str>) -> Result<Vec<Playlist>, ProviderError> { Ok(vec![]) }
     /// a playlist from a URI or a link the admin pasted, with its name if it can be looked up
     async fn playlist(&self, _input: &str) -> Result<Playlist, ProviderError> { Err(ProviderError::NotFound) }
+    /// the playlist the music is played from, with its name, if the player knows it
+    fn playing_context(&self) -> Option<Playlist> { None }
     /// the player process soundshouter runs, if any
     fn player_process(&self) -> Option<soloist_proc::PlayerProcess> { None }
     /// restarts that process; false if there is none
@@ -220,6 +222,8 @@ pub struct Party {
     fallback: Mutex<Option<Playlist>>,
     /// playlists the admins have added for the fallback music (one of them is active)
     saved_playlists: Mutex<Vec<Playlist>>,
+    /// playlists seen in the admin's searches (names, covers)
+    known_playlists: Mutex<HashMap<String, Playlist>>,
     /// downvotes that vote a song out (0 = off)
     downvote_threshold: std::sync::atomic::AtomicU32,
     /// without requests and fallback the service may play on by itself (Spotify autoplay)
@@ -255,6 +259,7 @@ impl Party {
             stopped: std::sync::atomic::AtomicBool::new(false),
             music: std::sync::atomic::AtomicI16::new(-1),
             duck: std::sync::atomic::AtomicU8::new(conf.duck_percent.min(100)),
+            known_playlists: Mutex::new(HashMap::new()),
             saved_playlists: Mutex::new(Vec::new()),
             fallback: Mutex::new(conf.fallback_playlist.as_deref().map(str::trim).filter(|f| !f.is_empty())
                 .map(|uri| Playlist { uri: uri.to_string(), name: uri.to_string(), ..Default::default() })),
@@ -329,6 +334,40 @@ impl Party {
         let mut list = self.saved_playlists.lock().unwrap().clone();
         if let Some(f) = self.fallback() { if !list.iter().any(|p| p.uri == f.uri) { list.insert(0, f); } }
         list
+    }
+
+    /// Remembers playlists from a search, so choosing one keeps its name and cover.
+    pub fn remember_playlists(&self, list: &[Playlist]) {
+        let mut m = self.known_playlists.lock().unwrap();
+        if m.len() > CACHE_ENTRIES { m.clear(); }
+        for p in list { m.insert(p.uri.clone(), p.clone()); }
+    }
+
+    pub fn known_playlist(&self, uri: &str) -> Option<Playlist> {
+        self.known_playlists.lock().unwrap().get(uri).cloned()
+    }
+
+    /// Fills in the name (and cover) of an added playlist that only has its id, e.g.
+    /// from the player once it plays (Spotify's own mixes cannot be read via the Web API).
+    pub fn learn_playlist(&self, info: &Playlist) {
+        let unnamed = |p: &Playlist| p.name == p.uri || p.name.is_empty();
+        let mut changed = false;
+        {
+            let mut list = self.saved_playlists.lock().unwrap();
+            for p in list.iter_mut().filter(|p| p.uri == info.uri && unnamed(p)) {
+                p.name = info.name.clone();
+                if p.image_url.is_none() { p.image_url = info.image_url.clone(); }
+                if p.owner.is_none() { p.owner = info.owner.clone(); }
+                changed = true;
+            }
+            let mut fb = self.fallback.lock().unwrap();
+            if let Some(f) = fb.as_mut().filter(|f| f.uri == info.uri && unnamed(f)) {
+                f.name = info.name.clone();
+                if f.image_url.is_none() { f.image_url = info.image_url.clone(); }
+                changed = true;
+            }
+        }
+        if changed { self.save_settings(); }
     }
 
     /// Adds a playlist to the list without playing it.

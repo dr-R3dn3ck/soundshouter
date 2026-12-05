@@ -223,6 +223,7 @@ impl Engine {
                 self.db(move |c| store::finish(c, id)).await;
             }
         }
+        if let Some(ctx) = provider.playing_context() { self.party.learn_playlist(&ctx); }
         if let Some(v) = pb.as_ref().and_then(|p| p.volume) {
             // the player's volume at the start is the music level of the mixer
             self.party.init_music_volume(v);
@@ -732,6 +733,20 @@ mod tests {
         calls(&s);
         s.engine.tick().await;
         assert!(calls(&s).is_empty());
+    }
+
+    #[test]
+    fn names_of_added_playlists_are_learned() {
+        let s = setup(None);
+        let bare = crate::party::Playlist { uri: "spotify:playlist:mix".into(), name: "spotify:playlist:mix".into(), ..Default::default() };
+        s.party.save_playlist(bare);
+        s.party.learn_playlist(&crate::party::Playlist { uri: "spotify:playlist:mix".into(), name: "Daily Mix 1".into(),
+                                                         image_url: Some("https://i".into()), ..Default::default() });
+        let list = s.party.saved_playlists();
+        assert_eq!((list[0].name.as_str(), list[0].image_url.as_deref()), ("Daily Mix 1", Some("https://i")));
+        // a name that is there is kept
+        s.party.learn_playlist(&crate::party::Playlist { uri: "spotify:playlist:mix".into(), name: "Anders".into(), ..Default::default() });
+        assert_eq!(s.party.saved_playlists()[0].name, "Daily Mix 1");
     }
 
     #[rocket::async_test]
