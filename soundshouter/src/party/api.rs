@@ -292,7 +292,7 @@ pub async fn admin_state(_admin: Admin, handle: &State<PartyHandle>, rocket_conf
         redirect_uri: spotify.then(|| redirect_uri(&party, rocket_conf)),
         can_export: spotify,
         fallback_playlist: party.conf.fallback_playlist.clone(),
-        duck_percent: party.conf.duck_percent,
+        duck_percent: party.duck_percent(),
         max_open_per_nick: party.conf.max_open_per_nick,
         stopped: party.is_stopped(),
         player: party.provider.player_process(),
@@ -656,6 +656,13 @@ mod tests {
         assert_eq!(c.delete("/api/v1/admin/party/requests").header(admin()).dispatch().status(), Status::NoContent);
         assert!(state(&c, "")["queue"].as_array().unwrap().is_empty());
         assert_eq!(c.post("/api/v1/admin/party/skip").header(admin()).dispatch().status(), Status::NoContent);
+
+        // mixer with party mode: music level (unknown until the player reports it) and ducking
+        let m: Value = c.put("/api/v1/admin/mixer").header(admin()).header(ContentType::JSON)
+            .body(r#"{"music": 55, "duck": 20}"#).dispatch().into_json().unwrap();
+        assert_eq!((m["music"].as_u64(), m["duck"].as_u64()), (Some(55), Some(20)));
+        let a: Value = c.get("/api/v1/admin/party").header(admin()).dispatch().into_json().unwrap();
+        assert_eq!(a["duck_percent"], 20);
 
         // stop and start the music
         assert_eq!(c.post("/api/v1/admin/party/stop").dispatch().status(), Status::Unauthorized);

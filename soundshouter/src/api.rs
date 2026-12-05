@@ -256,6 +256,7 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
           crate::treff::treff_play, crate::leaderboard::leaderboard, crate::leaderboard::post_game,
           crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events,
           crate::control::status, crate::control::pause, crate::control::resume, crate::control::shutdown,
+          crate::control::get_mixer, crate::control::put_mixer,
           crate::party::api::party_state, crate::party::api::search, crate::party::api::request, crate::party::api::vote,
           crate::party::api::unvote, crate::party::api::history, crate::party::api::spotify_callback,
           crate::party::api::admin_state, crate::party::api::set_credentials, crate::party::api::skip,
@@ -270,7 +271,7 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
                        crate::categories_admin::CategoryOverview, crate::categories_admin::SubOverview,
                        crate::categories_admin::Rename, crate::categories_admin::SubChange, crate::categories_admin::Merge,
                        crate::leaderboard::Entry, crate::leaderboard::Board, crate::leaderboard::GameResult,
-                       crate::events::PlayEvent, crate::control::ServerStatus, crate::control::ControlEvent,
+                       crate::events::PlayEvent, crate::control::ServerStatus, crate::control::ControlEvent, crate::control::Mixer,
                        crate::events::PartyEvent, crate::party::Track, crate::party::SearchPage, crate::party::ProviderStatus,
                        crate::party::engine::NowState, crate::party::store::Entry, crate::party::store::Requested,
                        crate::party::api::PartyState, crate::party::api::RequestBody, crate::party::api::AdminPartyState,
@@ -356,6 +357,7 @@ pub fn build_rocket_party(figment: rocket::figment::Figment, conf: Config, contr
         .mount("/api/v1", routes![
             index, sounds, categories, subcategories, play,
             crate::control::status, crate::control::pause, crate::control::resume, crate::control::shutdown,
+            crate::control::get_mixer, crate::control::put_mixer,
             crate::uploads::create_upload, crate::uploads::admin_check, crate::uploads::list_uploads,
             crate::uploads::upload_audio, crate::uploads::approve_upload, crate::uploads::reject_upload,
             crate::uploads::upload_status,
@@ -635,6 +637,7 @@ mod tests {
         paths.sort();
         assert_eq!(paths, ["/api/v1/admin/categories", "/api/v1/admin/categories/{id}", "/api/v1/admin/categories/{id}/merge",
                            "/api/v1/admin/check", "/api/v1/admin/leaderboard", "/api/v1/admin/leaderboard/{nick}",
+                           "/api/v1/admin/mixer",
                            "/api/v1/admin/party", "/api/v1/admin/party/credentials", "/api/v1/admin/party/export",
                            "/api/v1/admin/party/play", "/api/v1/admin/party/player/restart",
                            "/api/v1/admin/party/requests", "/api/v1/admin/party/requests/{id}", "/api/v1/admin/party/skip",
@@ -918,6 +921,27 @@ mod tests {
         assert_eq!(r.into_json::<Value>().unwrap()["paused"], false);
         assert_eq!(controls.try_recv().unwrap().paused, false);
         assert_eq!(c.post("/api/v1/play/1").dispatch().status(), Status::Ok);
+    }
+
+    #[test]
+    fn admins_mix_the_volumes() {
+        let db = TestDb::new();
+        let c = client(&db);
+        assert_eq!(c.get("/api/v1/admin/mixer").dispatch().status(), Status::Unauthorized);
+        assert_eq!(get_json_admin(&c, "/api/v1/admin/mixer"), serde_json::json!({"master": 100, "sounds": 100, "music": null, "duck": null}));
+        let put = |body: &str| c.put("/api/v1/admin/mixer").header(admin_header()).header(ContentType::JSON).body(body.to_string()).dispatch();
+        let r = put(r#"{"master": 70, "sounds": 40, "music": 10}"#);
+        assert_eq!(r.status(), Status::Ok);
+        assert_eq!(r.into_json::<Value>().unwrap(), serde_json::json!({"master": 70, "sounds": 40, "music": null, "duck": null}),
+                   "no party mode: no music");
+        assert_eq!(put(r#"{"sounds": 101}"#).status(), Status::UnprocessableEntity);
+        assert_eq!(put(r#"{"master": 50}"#).into_json::<Value>().unwrap()["sounds"], 40, "left out = unchanged");
+        let control = c.rocket().state::<Arc<Control>>().unwrap();
+        assert!((control.sound_gain() - 0.2).abs() < 1e-6);
+    }
+
+    fn get_json_admin(c: &Client, uri: &str) -> Value {
+        c.get(uri.to_string()).header(admin_header()).dispatch().into_json().unwrap()
     }
 
     #[test]

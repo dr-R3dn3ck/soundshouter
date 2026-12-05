@@ -17,7 +17,7 @@ use log::{info, warn};
 use rocket::http::Status;
 use rocket::serde::json::Json;
 use rocket::serde::Serialize;
-use rocket::{get, post, Shutdown, State};
+use rocket::{get, post, put, Shutdown, State};
 use utoipa::ToSchema;
 
 use crate::events::Events;
@@ -29,7 +29,6 @@ const PLAYER_OK: u8 = 1;
 const PLAYER_NO_DEVICE: u8 = 2;
 
 /// State shared by the API and the audio player.
-#[derive(Default)]
 pub struct Control {
     paused: AtomicBool,
     player: AtomicU8,
@@ -37,6 +36,17 @@ pub struct Control {
     active: AtomicUsize,
     /// raised to stop everything that is playing
     stop_generation: AtomicU64,
+    /// main volume (sounds and music), percent
+    master: AtomicU8,
+    /// volume of the sounds, percent
+    sounds: AtomicU8,
+}
+
+impl Default for Control {
+    fn default() -> Self {
+        Control { paused: AtomicBool::new(false), player: AtomicU8::new(PLAYER_STARTING), active: AtomicUsize::new(0),
+                  stop_generation: AtomicU64::new(0), master: AtomicU8::new(100), sounds: AtomicU8::new(100) }
+    }
 }
 
 impl Control {
@@ -65,6 +75,13 @@ impl Control {
             }
         }
     }
+
+    pub fn master(&self) -> u8 { self.master.load(Ordering::Relaxed) }
+    pub fn sounds(&self) -> u8 { self.sounds.load(Ordering::Relaxed) }
+    pub fn set_master(&self, v: u8) { self.master.store(v.min(100), Ordering::Relaxed) }
+    pub fn set_sounds(&self, v: u8) { self.sounds.store(v.min(100), Ordering::Relaxed) }
+    /// factor for the samples of a sound: main volume × sound volume
+    pub fn sound_gain(&self) -> f32 { self.master() as f32 * self.sounds() as f32 / 10_000.0 }
 
     pub fn player_ready(&self) { self.player.store(PLAYER_OK, Ordering::Release); }
     pub fn player_has_no_device(&self) { self.player.store(PLAYER_NO_DEVICE, Ordering::Release); }
@@ -218,9 +235,71 @@ pub fn shutdown(_admin: Admin, shutdown: Shutdown) -> Status {
     Status::Accepted
 }
 
+/// The admin's mixer: main volume, sounds, music and how far the music goes down
+/// while a sound plays (all in percent). Music values only with party mode.
+#[derive(Serialize, rocket::serde::Deserialize, ToSchema, Debug, Clone, PartialEq, Default)]
+pub struct Mixer {
+    pub master: Option<u8>,
+    pub sounds: Option<u8>,
+    pub music: Option<u8>,
+    /// music volume in percent of its level while a sound plays (100 = not lowered)
+    pub duck: Option<u8>,
+}
+
+fn mixer_state(control: &Control, party: &crate::party::api::PartyHandle) -> Mixer {
+    let p = party.0.as_ref();
+    Mixer { master: Some(control.master()), sounds: Some(control.sounds()),
+            music: p.and_then(|p| p.music_volume()), duck: p.map(|p| p.duck_percent()) }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/mixer",
+    responses((status = OK, description = "Volumes in percent (music and duck only in party mode; music null until the player reported it)", body = Mixer),
+              (status = 401, description = "Wrong secret")),
+    security(("admin_secret" = []))
+)]
+#[get("/admin/mixer")]
+pub fn get_mixer(_admin: Admin, control: &State<Arc<Control>>, party: &State<crate::party::api::PartyHandle>) -> Json<Mixer> {
+    Json(mixer_state(control, party))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/admin/mixer",
+    request_body = Mixer,
+    responses((status = OK, description = "Changed; fields left out stay as they are. Applies to playing sounds at once.", body = Mixer),
+              (status = 401, description = "Wrong secret"), (status = 422, description = "Value above 100")),
+    security(("admin_secret" = []))
+)]
+#[put("/admin/mixer", data = "<body>")]
+pub fn put_mixer(_admin: Admin, control: &State<Arc<Control>>, party: &State<crate::party::api::PartyHandle>,
+                 body: Json<Mixer>) -> Result<Json<Mixer>, Status> {
+    let m = body.into_inner();
+    if [m.master, m.sounds, m.music, m.duck].iter().flatten().any(|v| *v > 100) { return Err(Status::UnprocessableEntity); }
+    if let Some(v) = m.master { control.set_master(v); }
+    if let Some(v) = m.sounds { control.set_sounds(v); }
+    if let Some(p) = party.0.as_ref() {
+        if let Some(v) = m.music { p.set_music_volume(v); }
+        if let Some(v) = m.duck { p.set_duck_percent(v); }
+    }
+    Ok(Json(mixer_state(control, party)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volumes() {
+        let c = Control::default();
+        assert_eq!((c.master(), c.sounds(), c.sound_gain()), (100, 100, 1.0));
+        c.set_master(50);
+        c.set_sounds(200);
+        assert_eq!(c.sounds(), 100, "at most 100");
+        c.set_sounds(40);
+        assert!((c.sound_gain() - 0.2).abs() < 1e-6);
+    }
 
     #[test]
     fn pause_and_resume() {

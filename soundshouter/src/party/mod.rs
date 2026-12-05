@@ -155,13 +155,17 @@ pub struct Party {
     pub run_engine: bool,
     /// an admin stopped the music (Admin > Party); requests still queue up
     pub stopped: std::sync::atomic::AtomicBool,
+    /// music volume in percent (before the main volume); -1 until known
+    music: std::sync::atomic::AtomicI16,
+    /// music level while a sound plays, percent
+    duck: std::sync::atomic::AtomicU8,
 }
 
 impl Party {
     pub fn new(conf: crate::config::Party, provider: Arc<dyn MusicProvider>, secrets: Arc<Secrets>,
                spotify: Option<Arc<spotify_web::SpotifyWeb>>) -> Self {
         Party {
-            conf, provider, secrets, spotify,
+            provider, secrets, spotify,
             now: Mutex::new(engine::NowState::default()),
             wake: rocket::tokio::sync::Notify::new(),
             commands: Mutex::new(Vec::new()),
@@ -170,6 +174,9 @@ impl Party {
             oauth: Mutex::new(None),
             run_engine: true,
             stopped: std::sync::atomic::AtomicBool::new(false),
+            music: std::sync::atomic::AtomicI16::new(-1),
+            duck: std::sync::atomic::AtomicU8::new(conf.duck_percent.min(100)),
+            conf,
         }
     }
 
@@ -205,6 +212,19 @@ impl Party {
         log::info!("party mode on, provider {}", provider.id());
         Some(Arc::new(Party::new(pc, provider, secrets, spotify)))
     }
+
+    /// music volume set by an admin or reported by the player
+    pub fn music_volume(&self) -> Option<u8> {
+        let v = self.music.load(std::sync::atomic::Ordering::Relaxed);
+        (v >= 0).then_some(v as u8)
+    }
+    pub fn set_music_volume(&self, v: u8) { self.music.store(v.min(100) as i16, std::sync::atomic::Ordering::Relaxed) }
+    /// remembers the player's volume as the music level, unless one is set already
+    pub fn init_music_volume(&self, v: u8) {
+        let _ = self.music.compare_exchange(-1, v.min(100) as i16, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn duck_percent(&self) -> u8 { self.duck.load(std::sync::atomic::Ordering::Relaxed) }
+    pub fn set_duck_percent(&self, v: u8) { self.duck.store(v.min(100), std::sync::atomic::Ordering::Relaxed) }
 
     pub fn is_stopped(&self) -> bool { self.stopped.load(std::sync::atomic::Ordering::Acquire) }
 

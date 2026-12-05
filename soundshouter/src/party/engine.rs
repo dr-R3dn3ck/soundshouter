@@ -76,10 +76,11 @@ pub struct Engine {
     paused_by_us: bool,
     /// music was playing when it was paused: resume it afterwards
     resume_needed: bool,
-    /// volume before ducking
-    ducked: Option<u8>,
+    /// music is lowered for a sound
+    ducking: bool,
     quiet_since: Option<Instant>,
-    volume: u8,
+    /// volume last sent to the player
+    applied: Option<u8>,
     fallback_due: bool,
     retry_at: Option<Instant>,
     status_at: Option<Instant>,
@@ -92,7 +93,7 @@ impl Engine {
             .connection_customizer(Box::new(crate::db::SqliteCustomizer))
             .build_unchecked(ConnectionManager::<SqliteConnection>::new(db_uri));
         Engine { party, control, events, pool, current: None, foreign_uri: None, paused_by_us: false, resume_needed: false,
-                 ducked: None, quiet_since: None, volume: 100, fallback_due: true, retry_at: None,
+                 ducking: false, quiet_since: None, applied: None, fallback_due: true, retry_at: None,
                  status_at: None, status: ProviderStatus::default() }
     }
 
@@ -174,7 +175,8 @@ impl Engine {
             }
         };
         if let Some(v) = pb.as_ref().and_then(|p| p.volume) {
-            if self.ducked.is_none() { self.volume = v; }
+            // the player's volume at the start is the music level of the mixer
+            self.party.init_music_volume(v);
         }
 
         let skip = commands.contains(&Command::Skip);
@@ -293,24 +295,30 @@ impl Engine {
         if notable { self.changed("now"); }
     }
 
-    /// Lowers the music while a sound plays and raises it again afterwards.
+    /// Sets the music volume: mixer level × main volume, lowered while a sound plays
+    /// and raised again a moment after the sounds are quiet. Runs every 200 ms; only
+    /// changes are sent to the player.
     pub async fn duck(&mut self) {
-        let percent = self.party.conf.duck_percent;
-        if percent >= 100 { return; }
+        let Some(music) = self.party.music_volume() else { return }; // level not known yet
+        let percent = self.party.duck_percent();
         let sound = self.control.playing() > 0;
-        if sound {
+        if sound && percent < 100 {
             self.quiet_since = None;
-            let music = self.party.now.lock().unwrap().playing;
-            if self.ducked.is_none() && music {
-                let low = (self.volume as u32 * percent as u32 / 100) as u8;
-                if self.party.provider.set_volume(low).await.is_ok() { self.ducked = Some(self.volume); }
-            }
-        } else if let Some(v) = self.ducked {
+            if !self.ducking && self.party.now.lock().unwrap().playing { self.ducking = true; }
+        } else if self.ducking {
             let since = *self.quiet_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= UNDUCK_AFTER {
-                if let Err(e) = self.party.provider.set_volume(v).await { warn!("party: volume: {}", e); }
-                self.ducked = None;
+            if since.elapsed() >= UNDUCK_AFTER || percent >= 100 {
+                self.ducking = false;
                 self.quiet_since = None;
+            }
+        }
+        let mut target = music as u32 * self.control.master() as u32 / 100;
+        if self.ducking { target = target * percent as u32 / 100; }
+        let target = target as u8;
+        if self.applied != Some(target) {
+            match self.party.provider.set_volume(target).await {
+                Ok(()) => self.applied = Some(target),
+                Err(e) => warn!("party: volume: {}", e),
             }
         }
     }
@@ -504,6 +512,7 @@ mod tests {
         request(&s, 1, "Anna");
         s.engine.tick().await;
         s.engine.tick().await; // learns the volume (80)
+        s.engine.duck().await;
         calls(&s);
         s.control.sound_started();
         s.engine.duck().await;
@@ -515,6 +524,28 @@ mod tests {
         tokio::time::sleep(UNDUCK_AFTER + Duration::from_millis(50)).await;
         s.engine.duck().await;
         assert_eq!(calls(&s), ["volume 80"]);
+
+        // mixer: music level and main volume multiply, ducking on top
+        s.party.set_music_volume(60);
+        s.control.set_master(50);
+        s.engine.duck().await;
+        assert_eq!(calls(&s), ["volume 30"]);
+        s.party.set_duck_percent(50);
+        s.control.sound_started();
+        s.engine.duck().await;
+        assert_eq!(calls(&s), ["volume 15"]);
+        s.control.sound_ended();
+        s.party.set_duck_percent(100); // ducking off: back up at once
+        s.engine.duck().await;
+        assert_eq!(calls(&s), ["volume 30"]);
+    }
+
+    #[rocket::async_test]
+    async fn the_volume_is_not_touched_before_the_player_reported_it() {
+        let mut s = setup(None);
+        s.engine.duck().await;
+        assert!(calls(&s).is_empty());
+        assert_eq!(s.party.music_volume(), None);
     }
 
     #[rocket::async_test]
