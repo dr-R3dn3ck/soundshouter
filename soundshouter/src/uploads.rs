@@ -214,7 +214,7 @@ pub struct UploadFormDoc {
 #[post("/uploads", data = "<form>")]
 pub async fn create_upload(db: Db, config: &State<Config>, nick: crate::leaderboard::Nick,
                            limiter: &State<crate::leaderboard::Limiter>, ip: Option<std::net::IpAddr>,
-                           mut form: Form<UploadForm<'_>>)
+                           events: &State<crate::events::Events>, mut form: Form<UploadForm<'_>>)
     -> Result<(Status, Json<UploadCreated>), UploadError>
 {
     let name = clean_name(&form.name, "Name", true)?.unwrap();
@@ -279,6 +279,7 @@ pub async fn create_upload(db: Db, config: &State<Config>, nick: crate::leaderbo
     match res {
         Ok(u) => {
             info!("new upload {} ({}) waits for approval", u.id, u.name);
+            notify_pending(&db, events, true).await;
             Ok((Status::Created, Json(UploadCreated { upload: u, token })))
         }
         Err(e) => {
@@ -286,6 +287,16 @@ pub async fn create_upload(db: Db, config: &State<Config>, nick: crate::leaderbo
             Err(UploadError::Internal(e.to_string()))
         }
     }
+}
+
+/// Tells the browsers how many uploads wait (SSE `uploads`); admins get a notice.
+/// Only the number goes out, no names: everybody can listen to the event stream.
+async fn notify_pending(db: &Db, events: &crate::events::Events, new: bool) {
+    let waiting: Result<i64, _> = db.run(|c| {
+        use crate::db::schema::upload::dsl::*;
+        upload.filter(status.eq(PENDING)).count().get_result(c)
+    }).await;
+    if let Ok(n) = waiting { events.uploads(n, new); }
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +371,7 @@ pub struct ApproveRequest {
     security(("admin_secret" = []))
 )]
 #[post("/admin/uploads/<upload_id>/approve", data = "<changes>")]
-pub async fn approve_upload(_admin: Admin, db: Db, config: &State<Config>, upload_id: i32,
+pub async fn approve_upload(_admin: Admin, db: Db, config: &State<Config>, upload_id: i32, events: &State<crate::events::Events>,
                             changes: Option<Json<ApproveRequest>>) -> Result<Json<Sound>, UploadError> {
     let u = load_upload(&db, upload_id).await?;
     let changes = changes.map(|c| c.into_inner()).unwrap_or_default();
@@ -374,6 +385,7 @@ pub async fn approve_upload(_admin: Admin, db: Db, config: &State<Config>, uploa
 
     let sound = db.run(move |c| approve(c, &u, &name, &category, subcategory.as_deref(), &source, &sound_dir, &ext)).await?;
     info!("upload {} approved as sound {}", upload_id, sound.id);
+    notify_pending(&db, events, false).await;
     Ok(Json(sound))
 }
 
@@ -429,7 +441,7 @@ fn approve(c: &mut SqliteConnection, u: &Upload, name: &str, category: &str, sub
     security(("admin_secret" = []))
 )]
 #[delete("/admin/uploads/<upload_id>")]
-pub async fn reject_upload(_admin: Admin, db: Db, config: &State<Config>, upload_id: i32) -> Result<Status, UploadError> {
+pub async fn reject_upload(_admin: Admin, db: Db, config: &State<Config>, upload_id: i32, events: &State<crate::events::Events>) -> Result<Status, UploadError> {
     let u = load_upload(&db, upload_id).await?;
     db.run(move |c| {
         // the file goes, a small row stays so the uploader sees "abgelehnt"
@@ -440,6 +452,7 @@ pub async fn reject_upload(_admin: Admin, db: Db, config: &State<Config>, upload
     }).await.map_err(|e| UploadError::Internal(e.to_string()))?;
     let _ = fs::remove_file(config.upload_dir().join(&u.file));
     info!("upload {} rejected", upload_id);
+    notify_pending(&db, events, false).await;
     Ok(Status::NoContent)
 }
 
@@ -744,6 +757,21 @@ mod tests {
     }
 
     // --- review ------------------------------------------------------------
+
+    #[test]
+    fn admins_are_told_about_waiting_uploads() {
+        let e = env();
+        let mut rx = e.client.rocket().state::<crate::events::Events>().unwrap().subscribe_uploads();
+        let wav = wav_bytes(0.5);
+        let (_, a) = upload(&e, &wav, &[("name", "eins"), ("category", "Games")]);
+        upload(&e, &wav, &[("name", "zwei"), ("category", "Games")]);
+        let got = (rx.try_recv().unwrap(), rx.try_recv().unwrap());
+        assert_eq!((got.0.pending, got.0.new, got.1.pending), (1, true, 2));
+        let id = a["id"].as_i64().unwrap();
+        assert_eq!(e.client.delete(format!("/api/v1/admin/uploads/{}", id)).header(admin(TEST_ADMIN_SECRET)).dispatch().status(), Status::NoContent);
+        let ev = rx.try_recv().unwrap();
+        assert_eq!((ev.pending, ev.new), (1, false));
+    }
 
     #[test]
     fn uploader_sees_the_status_with_its_token_and_rejections_stay_as_tombstone() {

@@ -273,7 +273,7 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
                        crate::categories_admin::Rename, crate::categories_admin::SubChange, crate::categories_admin::Merge,
                        crate::leaderboard::Entry, crate::leaderboard::Board, crate::leaderboard::GameResult,
                        crate::events::PlayEvent, crate::control::ServerStatus, crate::control::ControlEvent, crate::control::Mixer,
-                       crate::events::PartyEvent, crate::party::Track, crate::party::SearchPage, crate::party::ProviderStatus,
+                       crate::events::PartyEvent, crate::events::UploadsEvent, crate::party::Track, crate::party::SearchPage, crate::party::ProviderStatus,
                        crate::party::engine::NowState, crate::party::store::Entry, crate::party::store::Requested,
                        crate::party::api::PartyState, crate::party::api::RequestBody, crate::party::api::AdminPartyState,
                        crate::party::api::LoginStart, crate::party::api::CallbackBody, crate::party::api::ExportBody,
