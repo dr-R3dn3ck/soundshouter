@@ -17,6 +17,7 @@ mod maintenance;
 mod sounds_admin;
 mod categories_admin;
 mod party;
+mod ticker;
 #[cfg(test)]
 mod test_util;
 

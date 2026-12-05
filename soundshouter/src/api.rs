@@ -256,7 +256,7 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
           crate::treff::treff_play, crate::leaderboard::leaderboard, crate::leaderboard::post_game,
           crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events,
           crate::control::status, crate::control::pause, crate::control::resume, crate::control::shutdown,
-          crate::control::get_mixer, crate::control::put_mixer,
+          crate::control::get_mixer, crate::control::put_mixer, crate::ticker::ticker, crate::ticker::set_ticker,
           crate::party::api::party_state, crate::party::api::search, crate::party::api::album, crate::party::api::artist, crate::party::api::request, crate::party::api::vote, crate::party::api::downvote,
           crate::party::api::unvote, crate::party::api::history, crate::party::api::spotify_callback,
           crate::party::api::admin_state, crate::party::api::set_credentials, crate::party::api::skip,
@@ -273,7 +273,7 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
                        crate::categories_admin::CategoryOverview, crate::categories_admin::SubOverview,
                        crate::categories_admin::Rename, crate::categories_admin::SubChange, crate::categories_admin::Merge,
                        crate::leaderboard::Entry, crate::leaderboard::Board, crate::leaderboard::GameResult,
-                       crate::events::PlayEvent, crate::control::ServerStatus, crate::control::ControlEvent, crate::control::Mixer,
+                       crate::events::PlayEvent, crate::control::ServerStatus, crate::control::ControlEvent, crate::control::Mixer, crate::ticker::TickerLines,
                        crate::events::PartyEvent, crate::events::UploadsEvent, crate::party::Track, crate::party::SearchPage, crate::party::ProviderStatus,
                        crate::party::engine::NowState, crate::party::store::Entry, crate::party::store::Requested,
                        crate::party::api::PartyState, crate::party::api::RequestBody, crate::party::api::AdminPartyState,
@@ -345,6 +345,7 @@ pub fn build_rocket_party(figment: rocket::figment::Figment, conf: Config, contr
         p.use_settings(path);
     }
     let events = crate::events::Events::default();
+    let ticker = crate::ticker::Ticker::for_config(&conf);
     let engine_party = party.clone();
     let engine_control = control.clone();
     let engine_events = events.clone();
@@ -363,12 +364,13 @@ pub fn build_rocket_party(figment: rocket::figment::Figment, conf: Config, contr
         .manage(throttle)
         .manage(crate::treff::Relay::default())
         .manage(crate::leaderboard::Limiter::default())
+        .manage(ticker)
         .manage(events)
         .attach(queue::fairing())
         .mount("/api/v1", routes![
             index, sounds, categories, subcategories, play,
             crate::control::status, crate::control::pause, crate::control::resume, crate::control::shutdown,
-            crate::control::get_mixer, crate::control::put_mixer,
+            crate::control::get_mixer, crate::control::put_mixer, crate::ticker::ticker, crate::ticker::set_ticker,
             crate::uploads::create_upload, crate::uploads::admin_check, crate::uploads::list_uploads,
             crate::uploads::upload_audio, crate::uploads::approve_upload, crate::uploads::reject_upload,
             crate::uploads::upload_status,
@@ -659,13 +661,13 @@ mod tests {
                            "/api/v1/admin/pause", "/api/v1/admin/resume", "/api/v1/admin/shutdown",
                            "/api/v1/admin/sounds", "/api/v1/admin/sounds/{id}", "/api/v1/admin/sounds/{id}/audio",
                            "/api/v1/admin/sounds/{id}/hide", "/api/v1/admin/sounds/{id}/restore", "/api/v1/admin/sounds/{id}/show",
-                           "/api/v1/admin/subcategories/{id}",
+                           "/api/v1/admin/subcategories/{id}", "/api/v1/admin/ticker",
                            "/api/v1/admin/uploads", "/api/v1/admin/uploads/{id}",
                            "/api/v1/admin/uploads/{id}/approve", "/api/v1/admin/uploads/{id}/audio",
                            "/api/v1/categories", "/api/v1/events", "/api/v1/leaderboard", "/api/v1/leaderboard/{game}",
                            "/api/v1/party", "/api/v1/party/album", "/api/v1/party/artist", "/api/v1/party/history", "/api/v1/party/requests", "/api/v1/party/requests/{id}/downvote", "/api/v1/party/requests/{id}/vote",
                            "/api/v1/party/search", "/api/v1/party/spotify/callback",
-                           "/api/v1/play/{id}", "/api/v1/sounds", "/api/v1/status", "/api/v1/subcategories",
+                           "/api/v1/play/{id}", "/api/v1/sounds", "/api/v1/status", "/api/v1/subcategories", "/api/v1/ticker",
                            "/api/v1/treff/play/{id}", "/api/v1/uploads", "/api/v1/uploads/status"]);
         for schema in ["Sound", "Category", "SubCategory"] {
             assert!(doc["components"]["schemas"][schema].is_object(), "{}", schema);
@@ -959,6 +961,27 @@ mod tests {
 
     fn get_json_admin(c: &Client, uri: &str) -> Value {
         c.get(uri.to_string()).header(admin_header()).dispatch().into_json().unwrap()
+    }
+
+    #[test]
+    fn admins_change_the_ticker_texts() {
+        let db = TestDb::new();
+        let c = client(&db);
+        assert_eq!(get_json(&c, "/api/v1/ticker")["lines"][0], "LAUTSPRECHER AN, RECHNER AN");
+        let mut rx = c.rocket().state::<crate::events::Events>().unwrap().subscribe_ticker();
+        let put = |body: &str, admin: bool| {
+            let mut r = c.put("/api/v1/admin/ticker").header(ContentType::JSON).body(body.to_string());
+            if admin { r = r.header(admin_header()); }
+            r.dispatch().status()
+        };
+        assert_eq!(put(r#"{"lines": ["x"]}"#, false), Status::Unauthorized);
+        assert_eq!(put(r#"{"lines": ["Bier ist kalt", "Pizza um 22 Uhr"]}"#, true), Status::Ok);
+        assert_eq!(rx.try_recv().unwrap().lines, ["Bier ist kalt", "Pizza um 22 Uhr"]);
+        assert_eq!(get_json(&c, "/api/v1/ticker")["lines"][1], "Pizza um 22 Uhr");
+        // kept over a restart
+        drop(c);
+        let c = client(&db);
+        assert_eq!(get_json(&c, "/api/v1/ticker")["lines"][0], "Bier ist kalt");
     }
 
     #[test]

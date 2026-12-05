@@ -67,11 +67,11 @@ pub struct UploadsEvent {
 /// (managed by Rocket; the party engine has a clone).
 #[derive(Clone)]
 pub struct Events(broadcast::Sender<PlayEvent>, broadcast::Sender<SoundChange>, broadcast::Sender<ControlEvent>,
-                  broadcast::Sender<PartyEvent>, broadcast::Sender<UploadsEvent>);
+                  broadcast::Sender<PartyEvent>, broadcast::Sender<UploadsEvent>, broadcast::Sender<crate::ticker::TickerLines>);
 
 impl Default for Events {
     fn default() -> Self {
-        Events(broadcast::channel(64).0, broadcast::channel(16).0, broadcast::channel(16).0, broadcast::channel(32).0, broadcast::channel(16).0)
+        Events(broadcast::channel(64).0, broadcast::channel(16).0, broadcast::channel(16).0, broadcast::channel(32).0, broadcast::channel(16).0, broadcast::channel(4).0)
     }
 }
 
@@ -87,6 +87,9 @@ impl Events {
     pub fn party(&self, reason: &'static str) { let _ = self.3.send(PartyEvent { reason }); }
     pub fn subscribe_uploads(&self) -> broadcast::Receiver<UploadsEvent> { self.4.subscribe() }
     pub fn uploads(&self, pending: i64, new: bool) { let _ = self.4.send(UploadsEvent { pending, new }); }
+    pub fn subscribe_ticker(&self) -> broadcast::Receiver<crate::ticker::TickerLines> { self.5.subscribe() }
+    /// an admin changed the fixed ticker texts
+    pub fn ticker(&self, lines: Vec<String>) { let _ = self.5.send(crate::ticker::TickerLines { lines }); }
 }
 
 /// No control characters, at most 50 characters.
@@ -119,7 +122,7 @@ pub async fn announce(db: &Db, events: &Events, limiter: &Limiter, ip: Option<Ip
 #[utoipa::path(
     get,
     path = "/api/v1/events",
-    responses((status = OK, description = "Server-Sent Events: `play` with a PlayEvent as JSON for every accepted play request, `sounds` with a SoundChange when an admin changes a sound, `control` with a ControlEvent at the start and when playback is paused or resumed, `party` with a PartyEvent when the party queue or the song changes, `uploads` with an UploadsEvent when an upload comes in or is decided",
+    responses((status = OK, description = "Server-Sent Events: `play` with a PlayEvent as JSON for every accepted play request, `sounds` with a SoundChange when an admin changes a sound, `control` with a ControlEvent at the start and when playback is paused or resumed, `party` with a PartyEvent when the party queue or the song changes, `uploads` with an UploadsEvent when an upload comes in or is decided, `ticker` with the new fixed ticker texts",
                content_type = "text/event-stream", body = PlayEvent))
 )]
 #[get("/events")]
@@ -129,6 +132,7 @@ pub fn events(events: &State<Events>, control: &State<std::sync::Arc<Control>>, 
     let mut controls = events.subscribe_control();
     let mut party = events.subscribe_party();
     let mut uploads = events.subscribe_uploads();
+    let mut ticker = events.subscribe_ticker();
     let paused = control.is_paused();
     EventStream! {
         // a browser that connects (or reconnects) learns the current state first
@@ -153,6 +157,11 @@ pub fn events(events: &State<Events>, control: &State<std::sync::Arc<Control>>, 
                 msg = party.recv() => match msg {
                     Ok(p) => Event::json(&p).event("party"),
                     Err(broadcast::error::RecvError::Lagged(_)) => Event::json(&PartyEvent { reason: "queue" }).event("party"),
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                msg = ticker.recv() => match msg {
+                    Ok(t) => Event::json(&t).event("ticker"),
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 msg = uploads.recv() => match msg {
