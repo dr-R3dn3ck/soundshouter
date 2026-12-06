@@ -57,6 +57,8 @@ Der soundshouter ist ein Soundboard für die LAN: Ein kleiner Server (gern ein R
 
 ## Schnellstart
 
+Als Dienst mit einem Befehl, siehe [Installationsskript](#installationsskript-debian-raspberry-pi-os-ubuntu-). Oder zum Ausprobieren von Hand:
+
 ```bash
 # Binary für deinen Rechner von den Releases holen (x86_64 oder aarch64)
 tar xzf soundshouter-2.0.0-linux-x86_64.tar.gz
@@ -68,6 +70,18 @@ cd soundshouter-2.0.0-linux-x86_64/
 Dann <http://127.0.0.1:8000> öffnen. Damit andere Rechner im LAN mitmachen können, siehe [Im Netzwerk erreichbar machen](#im-netzwerk-erreichbar-machen). Für Admin-Funktionen ein [Secret setzen](#admin).
 
 ## Installation
+
+### Installationsskript (Debian, Raspberry Pi OS, Ubuntu, …)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dr-R3dn3ck/soundshouter/main/deploy/install.sh | bash
+# mit Optionen, z. B. im LAN erreichbar und gleich Sounds importieren:
+curl -fsSL https://raw.githubusercontent.com/dr-R3dn3ck/soundshouter/main/deploy/install.sh | bash -s -- --lan --sounds ~/meine-sounds
+```
+
+Als der Benutzer ausführen, unter dem soundshouter laufen soll (nicht als root, `sudo` fragt es bei Bedarf selbst). Das Skript holt das passende Release-Binary (`x86_64` oder `aarch64`), prüft die SHA-256-Prüfsumme, installiert ALSA falls nötig (apt, dnf, pacman, zypper), legt die Konfiguration mit einem zufälligen Admin-Secret an und richtet den [systemd-Dienst](#als-dienst-systemd) samt Start beim Booten ein. Am Ende zeigt es Adresse und Admin-Secret. Auf einem Raspberry Pi ohne PipeWire kommt der Benutzer in die Gruppe `audio`.
+
+Weitere Optionen: `--version X.Y.Z`, `--no-service` (nur das Binary), `--no-deps`, `--uninstall` (Konfiguration und Daten bleiben). Erneut ausführen aktualisiert auf die neueste Version; Konfiguration und Daten bleiben unverändert. 32-Bit-Systeme (Raspberry Pi OS 32-bit/armhf) werden nicht unterstützt, dort bricht das Skript mit einem Hinweis ab.
 
 ### Fertiges Binary
 
@@ -322,7 +336,7 @@ Die Metrik-Konsole des Brokers (Port 3030) ist bei neuen Installationen nur loka
 
 - `soundshouter backup <ordner>` kopiert Datenbank und Sounddateien, auch im laufenden Betrieb.
 - `party.key` liegt bei der Konfiguration, nicht in der Sicherung. Ohne ihn müssen die Zugangsdaten des Party-Modus neu eingetragen werden.
-- Zum Aktualisieren das neue Binary über das alte kopieren und den Dienst neu starten. Die Datenbank wird beim Start automatisch auf den neuen Stand gebracht; die Musik läuft dabei weiter.
+- Zum Aktualisieren das [Installationsskript](#installationsskript-debian-raspberry-pi-os-ubuntu-) erneut ausführen oder das neue Binary über das alte kopieren und den Dienst neu starten. Die Datenbank wird beim Start automatisch auf den neuen Stand gebracht; die Musik läuft dabei weiter.
 
 ## Fehlersuche
 
@@ -361,7 +375,7 @@ Die CI (`.github/workflows/ci.yml`) führt bei jedem Push und Pull Request alle 
 soundshouter/               Server (Rust): Rocket-API, rumqttd-Broker, Audio-Player (rodio), SQLite (Diesel)
   src/party/                Party-Modus: Warteschlange, Abspiel-Engine, Provider (Soloist, Cider, Demo)
 soundshouter-vite-webapp/   Web-App (Vue 3, Vite, Tailwind), wird in den Server eingebettet
-deploy/                     systemd-Units (soundshouter, Spotify Soloist)
+deploy/                     Installationsskript, systemd-Units (soundshouter, Spotify Soloist)
 ci/                         Build-Skript für die Release-Binaries
 ```
 
