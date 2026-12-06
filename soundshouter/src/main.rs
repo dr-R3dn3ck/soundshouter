@@ -16,6 +16,8 @@ mod control;
 mod maintenance;
 mod sounds_admin;
 mod categories_admin;
+mod party;
+mod ticker;
 #[cfg(test)]
 mod test_util;
 
@@ -216,6 +218,11 @@ fn main() {
                 info!("config: {:?}", dirs.config_dir);
                 info!("data:   {:?}", dirs.data_dir);
                 maintenance::cleanup_uploads(&conf, std::time::SystemTime::now());
+                let mut conf = conf;
+                // the key for the stored party credentials lives next to config.toml
+                if let Some(p) = conf.party.as_mut() {
+                    if p.key_file.is_none() { p.key_file = Some(dirs.config_dir.join("party.key")); }
+                }
                 run(dirs.queue_conf.to_string_lossy().into_owned(), conf);
             }
         }

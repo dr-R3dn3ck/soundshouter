@@ -44,7 +44,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="px-4 md:px-8 py-6 md:py-10 max-w-[1100px]" aria-labelledby="keller-title">
-    <p class="ml-label">04 // SPIEL</p>
+    <p class="ml-label">06 // SPIEL</p>
     <h1 id="keller-title" class="ml-display text-[24px] sm:text-[32px] md:text-[40px] mt-1 md:mt-2">Keller<span class="text-magenta">kind</span></h1>
     <p class="text-sm text-ink-soft mt-2 max-w-[65ch]">
       Räume voller Bugs, die Türen gehen erst auf, wenn der Raum leer ist. Am Ende wartet der Endgegner, dann geht es ein Stockwerk tiefer.

@@ -1,6 +1,6 @@
 [package]
 name = "soundshouter"
-version = "0.1.1"
+version = "2.0.0"
 edition = "2021"
 
 [dependencies]
@@ -12,7 +12,7 @@ rumqttd = { version = "0.20.0", default-features = false }
 rumqttc = { version = "0.25.1", default-features = false }
 config = "0.15.19"
 rodio = "0.23.0"
-tokio = "1.49.0"
+tokio = { version = "1.49.0", features = ["process"] }
 diesel = { version = "2.3.5", features = ["sqlite", "r2d2", "returning_clauses_for_sqlite_3_35"] }
 dotenvy = "0.15.7"
 log = "0.4.29"
@@ -29,6 +29,17 @@ log4rs = "1.4.0"
 rust-embed = "8.9.0"
 rand = "0.9"
 rocket_ws = "0.1.1"
+# party mode: Spotify Web API (HTTPS, rustls with ring, no aws-lc-sys) and Cider (HTTP)
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# party mode: Spotify Soloist WebSocket API (plain ws:// on localhost)
+tokio-tungstenite = "0.21"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# party mode: credentials are stored encrypted in the database
+chacha20poly1305 = "0.10"
+base64 = "0.22"
+sha2 = "0.10"
+# party mode: Soloist child process ends with soundshouter (prctl PR_SET_PDEATHSIG)
+libc = "0.2"
 # only for the `bundled-sqlite` feature; the version must match diesel's
 libsqlite3-sys = { version = "0.40", optional = true, features = ["bundled"] }
 
@@ -39,7 +50,6 @@ bundled-sqlite = ["dep:libsqlite3-sys"]
 
 [dev-dependencies]
 tempfile = "3.27.0"
-tokio-tungstenite = "0.21"
 
 [profile.release]
 # drop debug info but keep symbol names (readable panic backtraces, perf)

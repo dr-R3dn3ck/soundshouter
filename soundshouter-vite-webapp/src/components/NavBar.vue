@@ -1,10 +1,12 @@
 <script setup>
-import { onMounted, onUnmounted, defineEmits, ref } from 'vue'
+import { onMounted, onUnmounted, defineEmits, ref, computed } from 'vue'
+import { partyEnabled } from '../js/party.js'
+import SearchResults from './SearchResults.vue'
 import { initFlowbite } from 'flowbite'
 import { createTapCounter } from '../js/treff.js'
 import { nick } from '../js/nick.js'
 import { REPO_URL } from '../js/links.js'
-import { TICKER_FILLER, onLiveEvent, createTickerEngine } from '../js/live.js'
+import { tickerLines, onLiveEvent, createTickerEngine } from '../js/live.js'
 
 // --- Import images ---
 import image1 from '../assets/shouting-gamer.svg'
@@ -18,18 +20,43 @@ onMounted(() => {
 })
 
 const filter = ref("")
+// one result panel for sounds and music under the search
+const resultsOpen = ref(false)
+// only one panel exists: under the desktop search (md+) or the phone search
+const wideQuery = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(min-width: 768px)') : null
+const wide = ref(wideQuery ? wideQuery.matches : true)
+const onWide = e => { wide.value = e.matches }
+const searchBoxDesktop = ref(null)
+const searchBoxMobile = ref(null)
+// the panel hangs to the left of the box, unless the box sits too far left for that
+const alignLeft = ref(false)
+function onType() {
+    emit('typeEvent', filter.value)
+    resultsOpen.value = !!filter.value.trim()
+    const box = searchBoxDesktop.value?.getBoundingClientRect?.()
+    alignLeft.value = !!box && box.right < 460
+}
+// a click outside the search closes the panel
+function onDocDown(e) {
+    if (!resultsOpen.value) return
+    const inside = [searchBoxDesktop.value, searchBoxMobile.value].some(b => b && b.contains(e.target))
+    if (!inside) resultsOpen.value = false
+}
 
 defineProps({
     view: { type: String, default: 'sounds' },
 })
 
-const links = [
+const allLinks = [
     { view: 'sounds', href: '#', label: 'Shouter' },
+    { view: 'party', href: '#party', label: 'Party', party: true },
     { view: 'upload', href: '#upload', label: 'Hochladen' },
     { view: 'leaderboard', href: '#leaderboard', label: 'Leaderboard' },
     { view: 'keller', href: '#keller', label: 'Kellerkind' },
     { view: 'admin', href: '#admin', label: 'Admin' },
 ]
+// "Party" only when party mode is on
+const links = computed(() => allLinks.filter(l => !l.party || partyEnabled.value))
 const emit = defineEmits(["typeEvent", "egg", "nick"])
 
 // Live ticker. The fixed texts run as an endless loop that is never touched (so it never
@@ -109,6 +136,8 @@ defineExpose({ engine, frame })
 
 onMounted(() => {
     stopLive = onLiveEvent(onEvent)
+    document.addEventListener('pointerdown', onDocDown)
+    wideQuery?.addEventListener?.('change', onWide)
     intervalId = setInterval(() => {
         currentImageIndex.value = (currentImageIndex.value + 1) % images.length
     }, 5000) // Change image every 5 seconds
@@ -116,6 +145,8 @@ onMounted(() => {
 
 onUnmounted(() => {
     stopLive()
+    document.removeEventListener('pointerdown', onDocDown)
+    wideQuery?.removeEventListener?.('change', onWide)
     cancelAnimationFrame(raf)
     clearTimeout(staticTimer)
     clearInterval(intervalId)
@@ -125,13 +156,13 @@ onUnmounted(() => {
 <template>
   <div ref="tickerBox" class="ml-ticker h-8 box-border hidden md:flex items-center relative" aria-hidden="true" data-testid="ticker">
     <div class="ml-ticker__track" :class="{ 'ml-ticker__track--dim': runs.length }" data-testid="ticker-filler">
-      <span v-for="(line, i) in [...TICKER_FILLER, ...TICKER_FILLER]" :key="i">+++ {{ line }}</span>
+      <span v-for="(line, i) in [...tickerLines, ...tickerLines]" :key="i">+++ {{ line }}</span>
     </div>
     <span v-for="run in runs" :key="run.id" :data-run="run.id" class="ml-ticker__run"
       :ref="el => startRun(el, run)">+++ {{ run.text }} +++</span>
   </div>
   <nav class="bg-void border-b-2 border-line">
-    <div class="max-w-[1280px] min-h-[62px] md:min-h-28 flex flex-wrap items-center justify-between gap-y-2 mx-auto px-3 md:px-8 py-2 md:py-3">
+    <div class="max-w-[1440px] min-h-[62px] md:min-h-28 flex flex-wrap xl:flex-nowrap items-center justify-between gap-y-2 xl:gap-x-4 mx-auto px-3 md:px-8 py-2 md:py-3">
       <div class="flex items-center gap-3 md:gap-4 min-w-0">
       <!-- Dynamic image slideshow: line art on a paper disc. Pressing it five times opens the easter egg. -->
       <button type="button" class="ml-egg shrink-0 rounded-full" :class="{ 'ml-egg--warm': eggTaps >= 3 }"
@@ -150,7 +181,7 @@ onUnmounted(() => {
       </a>
       </div>
 
-      <div class="flex items-center gap-2 md:order-2">
+      <div class="flex items-center gap-2 md:order-2 xl:min-w-0 xl:flex-1 xl:justify-end">
         <!-- desktop: nickname in the bar; phones: in the menu (keeps the bar in one row) -->
         <button type="button" @click="emit('nick')" :aria-label="`Nickname: ${nick} (ändern)`" data-testid="nick-chip"
           class="hidden md:inline-flex items-center justify-center gap-1.5 h-11 min-w-11 xl:max-w-[10rem] px-2.5 xl:px-3 rounded-full border-2 border-line-strong text-ink hover:border-cyan font-mono text-sm"
@@ -170,7 +201,7 @@ onUnmounted(() => {
           <span class="sr-only">Search</span>
         </button>
 
-        <div class="relative hidden md:block w-40 xl:w-60">
+        <div class="relative hidden md:block w-40 xl:w-auto xl:min-w-28 xl:flex-1 xl:max-w-60" ref="searchBoxDesktop">
           <div class="absolute inset-y-0 inset-s-0 flex items-center ps-3 pointer-events-none">
             <svg class="w-4 h-4 text-cyan" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 20 20">
               <path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -182,10 +213,11 @@ onUnmounted(() => {
             type="text"
             id="search-navbar"
             class="block w-full h-12 ps-10 pe-3 font-sans text-[15px] text-ink bg-panel border-2 border-line rounded-md transition-colors hover:border-line-strong focus:border-cyan focus:outline-none"
-            placeholder="Sound suchen …"
-            v-model="filter"
-            @input="emit('typeEvent', filter)"
+            :placeholder="partyEnabled ? 'Sounds und Musik suchen …' : 'Sound suchen …'"
+            v-model="filter" autocomplete="off"
+            @input="onType" @focus="resultsOpen = !!filter.trim()" @keydown.esc="resultsOpen = false"
           />
+          <SearchResults v-if="resultsOpen && filter.trim() && wide" :query="filter" class="w-[min(440px,90vw)]" :class="alignLeft ? 'left-0' : 'right-0'" @close="resultsOpen = false" />
         </div>
 
         <button data-collapse-toggle="navbar-search" type="button"
@@ -200,8 +232,8 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div class="items-center justify-between hidden w-full md:flex md:w-auto md:order-1" id="navbar-search">
-        <div class="relative md:hidden">
+      <div class="items-center justify-between hidden w-full md:flex md:w-auto md:order-1 xl:shrink-0" id="navbar-search">
+        <div class="relative md:hidden" ref="searchBoxMobile">
           <div class="absolute inset-y-0 inset-s-0 flex items-center ps-3 pointer-events-none">
             <svg class="w-4 h-4 text-cyan" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 20 20">
               <path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -212,10 +244,11 @@ onUnmounted(() => {
             type="text"
             id="search-navbar"
             class="block w-full h-12 ps-10 pe-3 font-sans text-[15px] text-ink bg-panel border-2 border-line rounded-md transition-colors hover:border-line-strong focus:border-cyan focus:outline-none"
-            placeholder="Sound suchen …"
-            v-model="filter"
-            @input="emit('typeEvent', filter)"
+            :placeholder="partyEnabled ? 'Sounds und Musik suchen …' : 'Sound suchen …'"
+            v-model="filter" autocomplete="off"
+            @input="onType" @focus="resultsOpen = !!filter.trim()" @keydown.esc="resultsOpen = false"
           />
+          <SearchResults v-if="resultsOpen && filter.trim() && !wide" :query="filter" class="left-0 right-0" @close="resultsOpen = false" />
         </div>
 
         <ul
@@ -228,7 +261,7 @@ onUnmounted(() => {
           </li>
           <li v-for="link in links" :key="link.view">
             <a :href="link.href" :aria-current="view === link.view ? 'page' : undefined"
-              class="block px-3 md:px-2 xl:px-3 py-2 rounded-sm text-[15px] no-underline transition-colors hover:bg-magenta hover:text-on-accent"
+              class="block px-3 md:px-2 xl:px-3 py-2 rounded-sm text-[15px] whitespace-nowrap no-underline transition-colors hover:bg-magenta hover:text-on-accent"
               :class="view === link.view ? 'text-magenta' : 'text-ink'">{{ link.label }}</a>
           </li>
           <!-- phones: the footer credit line is hidden there, so the source link lives in the menu -->

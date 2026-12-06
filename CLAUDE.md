@@ -16,3 +16,6 @@ comments English.
 - Admin routes take the `Admin` guard (`src/uploads.rs`), header `X-Admin-Secret`.
 - The MQTT broker stays reachable from the network on purpose (hardware buttons).
 - CI: `.github/workflows/ci.yml`, release binaries via `ci/build-release.sh`.
+- Party mode: `src/party/` (queue, engine, providers spotify/cider/demo). Provider APIs are
+  mocked in the tests (Rocket or WebSocket servers on free ports); API tests that check the
+  queue build the party with `run_engine = false`. The e2e server runs `provider = "demo"`.

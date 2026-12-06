@@ -16,7 +16,7 @@ defineEmits(["emitShoutEvent"])
 
 <template>
     <div class="min-h-screen" :class="barState === true ? 'lg:ml-64' : 'lg:ml-16'">
-        <div class="max-w-[1280px] mx-auto px-2 sm:px-4 md:px-8 pt-3 md:pt-8 pb-6 md:pb-12">
+        <div class="max-w-[1280px] px-2 sm:px-4 md:px-8 pt-3 md:pt-8 pb-6 md:pb-12">
             <div class="mb-3 md:mb-6 px-1 sm:px-0">
                 <slot name="heading"></slot>
             </div>

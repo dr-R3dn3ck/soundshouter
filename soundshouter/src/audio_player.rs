@@ -44,7 +44,8 @@ impl Iterator for SoundSource {
         if self.control.stop_generation() != self.generation {
             return None;
         }
-        self.inner.next()
+        let gain = self.control.sound_gain();
+        self.inner.next().map(|s| if gain < 1.0 { s * gain } else { s })
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

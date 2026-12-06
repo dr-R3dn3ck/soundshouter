@@ -256,7 +256,16 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
           crate::categories_admin::change_subcategory, crate::categories_admin::delete_subcategory,
           crate::treff::treff_play, crate::leaderboard::leaderboard, crate::leaderboard::post_game,
           crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events,
-          crate::control::status, crate::control::pause, crate::control::resume, crate::control::shutdown),
+          crate::control::status, crate::control::pause, crate::control::resume, crate::control::shutdown,
+          crate::control::get_mixer, crate::control::put_mixer, crate::ticker::ticker, crate::ticker::set_ticker,
+          crate::party::api::party_state, crate::party::api::search, crate::party::api::album, crate::party::api::artist, crate::party::api::request, crate::party::api::vote, crate::party::api::downvote,
+          crate::party::api::unvote, crate::party::api::history, crate::party::api::spotify_callback,
+          crate::party::api::admin_state, crate::party::api::set_credentials, crate::party::api::skip,
+            crate::party::api::stop, crate::party::api::play, crate::party::api::restart_player,
+            crate::party::api::playlists, crate::party::api::set_fallback, crate::party::api::settings,
+            crate::party::api::remove_saved_playlist,
+          crate::party::api::remove_request, crate::party::api::clear_requests, crate::party::api::spotify_login,
+          crate::party::api::spotify_callback_pasted, crate::party::api::spotify_logout, crate::party::api::export),
     components(schemas(Category, SubCategory, Sound, crate::db::models::Upload,
                        crate::uploads::UploadFormDoc, crate::uploads::ApproveRequest,
                        crate::uploads::UploadCreated, crate::uploads::StatusRequest, crate::uploads::UploadStatus,
@@ -265,7 +274,15 @@ fn web_app(file: PathBuf, if_none_match: IfNoneMatch) -> Option<WebAsset> {
                        crate::categories_admin::CategoryOverview, crate::categories_admin::SubOverview,
                        crate::categories_admin::Rename, crate::categories_admin::SubChange, crate::categories_admin::Merge,
                        crate::leaderboard::Entry, crate::leaderboard::Board, crate::leaderboard::GameResult,
-                       crate::events::PlayEvent, crate::control::ServerStatus, crate::control::ControlEvent)),
+                       crate::events::PlayEvent, crate::control::ServerStatus, crate::control::ControlEvent, crate::control::Mixer, crate::ticker::TickerLines,
+                       crate::events::PartyEvent, crate::events::UploadsEvent, crate::party::Track, crate::party::SearchPage, crate::party::ProviderStatus,
+                       crate::party::engine::NowState, crate::party::store::Entry, crate::party::store::Requested,
+                       crate::party::api::PartyState, crate::party::api::RequestBody, crate::party::api::AdminPartyState,
+                       crate::party::api::LoginStart, crate::party::api::CallbackBody, crate::party::api::ExportBody,
+                       crate::party::api::Exported, crate::party::soloist_proc::PlayerProcess,
+                       crate::party::Playlist, crate::party::api::FallbackBody,
+                       crate::party::Artist, crate::party::Album, crate::party::AlbumPage, crate::party::ArtistPage,
+                       crate::party::store::Downvoted, crate::party::api::PartySettings)),
     modifiers(&AdminSecurity)
 )]
 struct ApiDoc;
@@ -290,6 +307,13 @@ pub fn build_rocket(figment: rocket::figment::Figment, conf: Config) -> rocket::
 
 /// Assembles the API, web app and Swagger UI. `control` is shared with the audio player.
 pub fn build_rocket_with(figment: rocket::figment::Figment, conf: Config, control: Arc<Control>) -> rocket::Rocket<rocket::Build> {
+    let party = crate::party::Party::from_config(&conf);
+    build_rocket_party(figment, conf, control, party)
+}
+
+/// Like [`build_rocket_with`], with a given party state (tests use mocked providers).
+pub fn build_rocket_party(figment: rocket::figment::Figment, conf: Config, control: Arc<Control>,
+                          party: Option<Arc<crate::party::Party>>) -> rocket::Rocket<rocket::Build> {
     use rocket::data::{Limits, ToByteUnit};
     // The client address is used for the rate limits. Rocket would take it from the
     // X-Real-IP header, which any client can set; only trust a header that the
@@ -314,18 +338,40 @@ pub fn build_rocket_with(figment: rocket::figment::Figment, conf: Config, contro
         .limit("file", (max + 1).bytes())
         .limit("data-form", (max + 64 * 1024).bytes());
 
+    let db_uri = conf.general.db_uri.clone();
+    crate::control::load_mixer(&crate::control::mixer_path(&conf), &control, party.as_deref());
+    if let Some(p) = &party {
+        let path = std::path::Path::new(&conf.general.db_uri).parent().map(|d| d.join("party.json"))
+            .unwrap_or_else(|| std::path::PathBuf::from("party.json"));
+        p.use_settings(path);
+    }
+    let events = crate::events::Events::default();
+    let ticker = crate::ticker::Ticker::for_config(&conf);
+    let engine_party = party.clone();
+    let engine_control = control.clone();
+    let engine_events = events.clone();
     rocket::custom(figment.merge(("limits", limits)))
         .attach(Db::fairing())
+        .attach(rocket::fairing::AdHoc::on_liftoff("party engine", move |_| Box::pin(async move {
+            if let Some(party) = engine_party.filter(|p| p.run_engine) {
+                party.provider.start();
+                let engine = crate::party::engine::Engine::new(party, engine_control, engine_events, &db_uri);
+                rocket::tokio::spawn(engine.run());
+            }
+        })))
+        .manage(crate::party::api::PartyHandle(party))
         .manage(conf)
         .manage(control)
         .manage(throttle)
         .manage(crate::treff::Relay::default())
         .manage(crate::leaderboard::Limiter::default())
-        .manage(crate::events::Events::default())
+        .manage(ticker)
+        .manage(events)
         .attach(queue::fairing())
         .mount("/api/v1", routes![
             index, sounds, categories, subcategories, play,
             crate::control::status, crate::control::pause, crate::control::resume, crate::control::shutdown,
+            crate::control::get_mixer, crate::control::put_mixer, crate::ticker::ticker, crate::ticker::set_ticker,
             crate::uploads::create_upload, crate::uploads::admin_check, crate::uploads::list_uploads,
             crate::uploads::upload_audio, crate::uploads::approve_upload, crate::uploads::reject_upload,
             crate::uploads::upload_status,
@@ -337,7 +383,15 @@ pub fn build_rocket_with(figment: rocket::figment::Figment, conf: Config, contro
             crate::categories_admin::change_subcategory, crate::categories_admin::delete_subcategory,
             crate::treff::treff_ws, crate::treff::treff_play,
             crate::leaderboard::leaderboard, crate::leaderboard::post_game,
-            crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events])
+            crate::leaderboard::delete_entry, crate::leaderboard::reset, crate::events::events,
+            crate::party::api::party_state, crate::party::api::search, crate::party::api::album, crate::party::api::artist, crate::party::api::request, crate::party::api::vote, crate::party::api::downvote,
+            crate::party::api::unvote, crate::party::api::history, crate::party::api::spotify_callback,
+            crate::party::api::admin_state, crate::party::api::set_credentials, crate::party::api::skip,
+            crate::party::api::stop, crate::party::api::play, crate::party::api::restart_player,
+            crate::party::api::playlists, crate::party::api::set_fallback, crate::party::api::settings,
+            crate::party::api::remove_saved_playlist,
+            crate::party::api::remove_request, crate::party::api::clear_requests, crate::party::api::spotify_login,
+            crate::party::api::spotify_callback_pasted, crate::party::api::spotify_logout, crate::party::api::export])
         .mount("/", routes![web_app])
         .mount(
             "/",
@@ -599,14 +653,22 @@ mod tests {
         paths.sort();
         assert_eq!(paths, ["/api/v1/admin/categories", "/api/v1/admin/categories/{id}", "/api/v1/admin/categories/{id}/merge",
                            "/api/v1/admin/check", "/api/v1/admin/leaderboard", "/api/v1/admin/leaderboard/{nick}",
+                           "/api/v1/admin/mixer",
+                           "/api/v1/admin/party", "/api/v1/admin/party/credentials", "/api/v1/admin/party/export", "/api/v1/admin/party/fallback",
+                           "/api/v1/admin/party/play", "/api/v1/admin/party/player/restart", "/api/v1/admin/party/playlists", "/api/v1/admin/party/playlists/saved",
+                           "/api/v1/admin/party/requests", "/api/v1/admin/party/requests/{id}", "/api/v1/admin/party/settings", "/api/v1/admin/party/skip",
+                           "/api/v1/admin/party/spotify/account", "/api/v1/admin/party/spotify/callback", "/api/v1/admin/party/spotify/login",
+                           "/api/v1/admin/party/stop",
                            "/api/v1/admin/pause", "/api/v1/admin/resume", "/api/v1/admin/shutdown",
                            "/api/v1/admin/sounds", "/api/v1/admin/sounds/{id}", "/api/v1/admin/sounds/{id}/audio",
                            "/api/v1/admin/sounds/{id}/hide", "/api/v1/admin/sounds/{id}/restore", "/api/v1/admin/sounds/{id}/show",
-                           "/api/v1/admin/subcategories/{id}",
+                           "/api/v1/admin/subcategories/{id}", "/api/v1/admin/ticker",
                            "/api/v1/admin/uploads", "/api/v1/admin/uploads/{id}",
                            "/api/v1/admin/uploads/{id}/approve", "/api/v1/admin/uploads/{id}/audio",
                            "/api/v1/categories", "/api/v1/events", "/api/v1/leaderboard", "/api/v1/leaderboard/{game}",
-                           "/api/v1/play/{id}", "/api/v1/sounds", "/api/v1/status", "/api/v1/subcategories",
+                           "/api/v1/party", "/api/v1/party/album", "/api/v1/party/artist", "/api/v1/party/history", "/api/v1/party/requests", "/api/v1/party/requests/{id}/downvote", "/api/v1/party/requests/{id}/vote",
+                           "/api/v1/party/search", "/api/v1/party/spotify/callback",
+                           "/api/v1/play/{id}", "/api/v1/sounds", "/api/v1/status", "/api/v1/subcategories", "/api/v1/ticker",
                            "/api/v1/treff/play/{id}", "/api/v1/uploads", "/api/v1/uploads/status"]);
         for schema in ["Sound", "Category", "SubCategory"] {
             assert!(doc["components"]["schemas"][schema].is_object(), "{}", schema);
@@ -875,6 +937,52 @@ mod tests {
         assert_eq!(r.into_json::<Value>().unwrap()["paused"], false);
         assert_eq!(controls.try_recv().unwrap().paused, false);
         assert_eq!(c.post("/api/v1/play/1").dispatch().status(), Status::Ok);
+    }
+
+    #[test]
+    fn admins_mix_the_volumes() {
+        let db = TestDb::new();
+        let c = client(&db);
+        assert_eq!(c.get("/api/v1/admin/mixer").dispatch().status(), Status::Unauthorized);
+        assert_eq!(get_json_admin(&c, "/api/v1/admin/mixer"), serde_json::json!({"master": 100, "sounds": 100, "music": null, "duck": null}));
+        let put = |body: &str| c.put("/api/v1/admin/mixer").header(admin_header()).header(ContentType::JSON).body(body.to_string()).dispatch();
+        let r = put(r#"{"master": 70, "sounds": 40, "music": 10}"#);
+        assert_eq!(r.status(), Status::Ok);
+        assert_eq!(r.into_json::<Value>().unwrap(), serde_json::json!({"master": 70, "sounds": 40, "music": null, "duck": null}),
+                   "no party mode: no music");
+        assert_eq!(put(r#"{"sounds": 101}"#).status(), Status::UnprocessableEntity);
+        assert_eq!(put(r#"{"master": 50}"#).into_json::<Value>().unwrap()["sounds"], 40, "left out = unchanged");
+        let control = c.rocket().state::<Arc<Control>>().unwrap();
+        assert!((control.sound_gain() - 0.2).abs() < 1e-6);
+        // kept over a restart
+        drop(c);
+        let c = client(&db);
+        assert_eq!(get_json_admin(&c, "/api/v1/admin/mixer")["sounds"], 40);
+    }
+
+    fn get_json_admin(c: &Client, uri: &str) -> Value {
+        c.get(uri.to_string()).header(admin_header()).dispatch().into_json().unwrap()
+    }
+
+    #[test]
+    fn admins_change_the_ticker_texts() {
+        let db = TestDb::new();
+        let c = client(&db);
+        assert_eq!(get_json(&c, "/api/v1/ticker")["lines"][0], "LAUTSPRECHER AN, RECHNER AN");
+        let mut rx = c.rocket().state::<crate::events::Events>().unwrap().subscribe_ticker();
+        let put = |body: &str, admin: bool| {
+            let mut r = c.put("/api/v1/admin/ticker").header(ContentType::JSON).body(body.to_string());
+            if admin { r = r.header(admin_header()); }
+            r.dispatch().status()
+        };
+        assert_eq!(put(r#"{"lines": ["x"]}"#, false), Status::Unauthorized);
+        assert_eq!(put(r#"{"lines": ["Bier ist kalt", "Pizza um 22 Uhr"]}"#, true), Status::Ok);
+        assert_eq!(rx.try_recv().unwrap().lines, ["Bier ist kalt", "Pizza um 22 Uhr"]);
+        assert_eq!(get_json(&c, "/api/v1/ticker")["lines"][1], "Pizza um 22 Uhr");
+        // kept over a restart
+        drop(c);
+        let c = client(&db);
+        assert_eq!(get_json(&c, "/api/v1/ticker")["lines"][0], "Bier ist kalt");
     }
 
     #[test]

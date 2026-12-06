@@ -34,6 +34,92 @@ pub struct Config {
     pub(crate) limits: Option<Limits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) player: Option<Player>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) party: Option<Party>,
+}
+
+/// Party mode: guests request songs by nickname and vote, a music service plays them.
+#[derive(Deserialize, Serialize, Debug, Clone)]
+pub struct Party {
+    #[serde(default)]
+    pub(crate) enabled: bool,
+    /// "spotify" (Spotify Soloist, needs Premium), "cider" (Apple Music via Cider,
+    /// experimental, x86 desktop only) or "demo" (no music service, nothing is played)
+    #[serde(default = "Party::default_provider")]
+    pub(crate) provider: String,
+    /// open requests per nickname (0 = no limit)
+    #[serde(default = "Party::default_max_open")]
+    pub(crate) max_open_per_nick: u32,
+    /// minimum time between two requests or votes of one client in milliseconds
+    #[serde(default = "Party::default_request_interval_ms")]
+    pub(crate) request_interval_ms: u64,
+    /// minimum time between two searches of one client in milliseconds
+    #[serde(default = "Party::default_search_interval_ms")]
+    pub(crate) search_interval_ms: u64,
+    /// music volume in percent of the normal volume while a sound plays (100 = no ducking)
+    #[serde(default = "Party::default_duck_percent")]
+    pub(crate) duck_percent: u8,
+    /// downvotes that vote a song out of the queue, or a playing song off after
+    /// two minutes (0 = no voting out); admins can change it in the web app
+    #[serde(default = "Party::default_downvotes")]
+    pub(crate) downvote_threshold: u32,
+    /// without requests and fallback playlist the service may play similar songs by
+    /// itself (Spotify autoplay); false = silence after the last request
+    #[serde(default = "Party::default_true")]
+    pub(crate) autoplay: bool,
+    /// played when nobody has requested anything (e.g. "spotify:playlist:..."); empty = silence
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fallback_playlist: Option<String>,
+    /// address of the Spotify Soloist WebSocket API (`soloist --ws 127.0.0.1:9090`)
+    #[serde(default = "Party::default_soloist_ws")]
+    pub(crate) soloist_ws: String,
+    /// soundshouter starts and watches Soloist itself (false: Soloist runs on its own)
+    #[serde(default = "Party::default_true")]
+    pub(crate) soloist_start: bool,
+    /// the Soloist program: a path, or a name searched in PATH
+    #[serde(default = "Party::default_soloist_bin")]
+    pub(crate) soloist_bin: String,
+    /// name of the Spotify Connect device
+    #[serde(default = "Party::default_soloist_device")]
+    pub(crate) soloist_device: String,
+    /// base folder for Soloist's data (XDG_DATA_HOME of the process); default: Soloist's own
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) soloist_data_dir: Option<PathBuf>,
+    /// redirect URI registered in the Spotify developer app (for "save as playlist");
+    /// must be http://127.0.0.1:<port>/... or https
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) spotify_redirect_uri: Option<String>,
+    /// address of Cider's local API
+    #[serde(default = "Party::default_cider_url")]
+    pub(crate) cider_url: String,
+    /// Apple Music storefront (country) used for the search
+    #[serde(default = "Party::default_cider_storefront")]
+    pub(crate) cider_storefront: String,
+    /// file with the key that encrypts the stored credentials (created if missing);
+    /// default: party.key in the configuration folder
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) key_file: Option<PathBuf>,
+}
+
+impl Party {
+    fn default_provider() -> String { "spotify".to_string() }
+    fn default_max_open() -> u32 { 3 }
+    fn default_request_interval_ms() -> u64 { 2000 }
+    fn default_search_interval_ms() -> u64 { 300 }
+    fn default_duck_percent() -> u8 { 35 }
+    fn default_soloist_ws() -> String { "ws://127.0.0.1:9090".to_string() }
+    fn default_true() -> bool { true }
+    fn default_downvotes() -> u32 { 3 }
+    fn default_soloist_bin() -> String { "soloist".to_string() }
+    fn default_soloist_device() -> String { "Soundshouter".to_string() }
+    fn default_cider_url() -> String { "http://127.0.0.1:10767".to_string() }
+    fn default_cider_storefront() -> String { "de".to_string() }
+}
+
+impl Default for Party {
+    fn default() -> Self {
+        toml::from_str("").expect("defaults")
+    }
 }
 
 /// Abuse protection of the HTTP API (all per client address).
@@ -174,6 +260,11 @@ impl Config {
     /// The admin secret, if admin functions are enabled.
     pub(crate) fn admin_secret(&self) -> Option<&str> {
         self.admin.as_ref().map(|a| a.secret.trim()).filter(|s| !s.is_empty())
+    }
+
+    /// The party settings, if party mode is enabled.
+    pub(crate) fn party(&self) -> Option<Party> {
+        self.party.clone().filter(|p| p.enabled)
     }
 
     pub(crate) fn limits(&self) -> Limits {
@@ -348,6 +439,7 @@ fn create_default_config(pth: &PathBuf, data_pth: &PathBuf) -> Result<Config, io
         leaderboard: None,
         limits: None,
         player: None,
+        party: None,
     };
 
     let mut file = File::create(pth)?;
@@ -421,6 +513,25 @@ secret = ""
 # and give the server's own clients one of them, under [queue] above:
 #   username = "soundshouter"
 #   password = "a-long-password"
+
+# Party mode: guests request songs by nickname and vote, a music service plays them
+# (see README, "Party-Modus"). provider: "spotify" (Spotify Soloist, needs Premium),
+# "cider" (Apple Music via Cider, experimental, x86 desktop only) or "demo" (try it
+# out, nothing is played). Credentials are entered in the web app (Admin > Party) and
+# stored encrypted with the key in party.key next to this file.
+# [party]
+# enabled = true
+# provider = "spotify"
+# max_open_per_nick = 3
+# duck_percent = 35
+# fallback_playlist = "spotify:playlist:..."
+# soloist_ws = "ws://127.0.0.1:9090"
+# soloist_start = true          # soundshouter starts Soloist itself
+# soloist_bin = "soloist"       # path or name in PATH
+# soloist_device = "Soundshouter"
+# spotify_redirect_uri = "http://127.0.0.1:8000/api/v1/party/spotify/callback"
+# cider_url = "http://127.0.0.1:10767"
+# cider_storefront = "de"
 "#;
 
 fn create_broker_config(pth: &PathBuf) -> Result<(), io::Error> {

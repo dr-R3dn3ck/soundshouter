@@ -16,15 +16,18 @@ const props = defineProps({
 
 const emit = defineEmits(["emitShoutEvent"])
 
-// short reward feedback after SHOUT (malz is reserved for rewards)
+// short reward feedback after SHOUT (malz is reserved for rewards): a megaphone flies
+// up out of the button and disappears; it sits on top, so the table does not move
 const shouted = ref(false)
+const flight = ref(0) // a new megaphone for every click
 let timer = null
 
 function shout(event) {
     emit('emitShoutEvent', props.id, event)
     shouted.value = true
+    flight.value++
     clearTimeout(timer)
-    timer = setTimeout(() => { shouted.value = false }, 1500)
+    timer = setTimeout(() => { shouted.value = false }, 1000)
 }
 
 // the server refused or did not answer: take the reward back (the app shows why)
@@ -65,6 +68,7 @@ const favorite = computed(() => favorites.value.includes(props.id))
                         <path :d="PIXEL_HEART" />
                     </svg>
                 </button>
+                <span class="relative inline-flex">
                 <button @click="shout"
                     class="ml-shout ml-btn ml-btn--primary ml-btn--sm max-md:min-h-11 max-md:px-3 max-md:text-sm">
                     <span>SHOUT</span>
@@ -73,7 +77,13 @@ const favorite = computed(() => favorites.value.includes(props.id))
                             d="m12 12l7.07 7.07a9.953 9.953 0 0 1-14.14 0C1 15.17 1 8.84 4.93 4.93C8.83 1 15.16 1 19.07 4.93zm7-2a2 2 0 0 0-2 2a2 2 0 0 0 2 2a2 2 0 0 0 2-2a2 2 0 0 0-2-2" />
                     </svg>
                 </button>
-                <span class="ml-reward max-sm:hidden" role="status" aria-live="polite">{{ shouted ? '+1 GESHOUTET' : '' }}</span>
+                <svg v-if="shouted" :key="flight" class="ml-megaphone" data-testid="shout-megaphone" aria-hidden="true"
+                    viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m3 11 15-5v12L3 14v-3z" /><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
+                    <path d="M21 9.5v5" />
+                </svg>
+                </span>
+                <span class="sr-only" role="status" aria-live="polite">{{ shouted ? 'Geshoutet' : '' }}</span>
             </div>
         </td>
     </tr>

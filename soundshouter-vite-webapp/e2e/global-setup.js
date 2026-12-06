@@ -62,6 +62,14 @@ secret = "${ADMIN_SECRET}"
 play_interval_ms = 0
 upload_interval_secs = 0
 admin_max_failures = 0
+
+# party mode with the demo provider (no music service); the specs request from one address
+[party]
+enabled = true
+provider = "demo"
+max_open_per_nick = 2
+request_interval_ms = 0
+search_interval_ms = 0
 `)
   writeFileSync(join(configDir, 'Rocket.toml'), `[default]
 address = "127.0.0.1"
