@@ -297,9 +297,9 @@ watch(nick, load)
         </div>
       </div>
 
-      <div class="mt-6 grid gap-6 lg:grid-cols-2 items-start">
+      <div class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2 items-start">
         <!-- search -->
-        <div>
+        <div class="min-w-0">
           <h2 class="font-bold text-ink text-lg">Song suchen</h2>
           <form class="mt-2 flex gap-2" role="search" @submit.prevent="runSearch(0)">
             <label for="party-search" class="sr-only">Song oder Interpret</label>
@@ -400,7 +400,7 @@ watch(nick, load)
         </div>
 
         <!-- queue -->
-        <div>
+        <div class="min-w-0">
           <h2 class="font-bold text-ink text-lg">Warteschlange <span class="font-mono text-sm text-ink-muted">({{ queue.length }})</span></h2>
           <p v-if="!queue.length" class="mt-3 font-mono text-sm text-ink-muted">// noch leer. Wünsch dir was!</p>
           <ol class="mt-2 flex flex-col gap-2" aria-label="Warteschlange" data-testid="party-queue">

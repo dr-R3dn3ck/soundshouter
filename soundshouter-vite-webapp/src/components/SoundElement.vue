@@ -56,8 +56,8 @@ const favorite = computed(() => favorites.value.includes(props.id))
         <td class="px-3 md:px-6 py-1.5 md:py-3 border-b border-line group-last:border-b-0 max-lg:hidden font-mono text-sm text-ink-muted">{{ duration }}</td>
         <td class="px-3 md:px-6 py-1.5 md:py-3 border-b border-line group-last:border-b-0 max-lg:hidden font-mono text-sm text-ink-muted">{{ play_count }}</td>
         <td class="px-3 md:px-6 py-1.5 md:py-3 border-b border-line group-last:border-b-0">
-            <div class="flex items-center justify-end md:justify-start gap-3">
-                <span class="lg:hidden font-mono text-xs text-ink-muted whitespace-nowrap tabular-nums" :aria-label="`${duration} Sekunden, ${play_count} mal gespielt`">{{ duration }}s · {{ play_count }}×</span>
+            <div class="flex items-center justify-end md:justify-start gap-1.5 sm:gap-3">
+                <span class="lg:hidden max-[379px]:hidden font-mono text-xs text-ink-muted whitespace-nowrap tabular-nums" :aria-label="`${duration} Sekunden, ${play_count} mal gespielt`">{{ duration }}s · {{ play_count }}×</span>
                 <button type="button" @click="toggleFavorite(id)"
                     :aria-pressed="favorite ? 'true' : 'false'" :aria-label="`Favorit: ${name}`"
                     :title="favorite ? 'Aus den Favoriten nehmen' : 'Zu den Favoriten'"
