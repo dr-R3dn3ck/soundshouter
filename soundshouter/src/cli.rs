@@ -1,59 +1,42 @@
+use std::sync::Arc;
 use std::thread;
-use std::thread::JoinHandle;
-use crate::audio_player::{AudioPlayer};
+use log::error;
+use crate::audio_player::AudioPlayer;
 use crate::broker::run_broker;
 use crate::api::run_api;
 use crate::config::Config;
+use crate::control::Control;
 
-pub struct AppState {
-    api_thread: Option<JoinHandle<()>>,
-    broker_thread: Option<JoinHandle<()>>,
-    player_thread: Option<JoinHandle<()>>
-}
+/// Runs broker, audio player and API. Returns when the API has shut down.
+pub fn run(broker_conf: String, config: Config) {
+    // pause state, shared by the API (admin buttons) and the audio player
+    let control = Arc::new(Control::default());
 
-impl AppState {
-    fn start(&mut self, db_uri: String, broker_conf: String, config: &Config) -> &mut AppState {
-        if self.api_thread.is_none() {
-            self.api_thread = Some(thread::spawn(|| { let _ = run_api();}));
-        }
-        if self.broker_thread.is_none() {
-            if config.queue.active {
-                self.broker_thread = Some(thread::spawn(|| { run_broker(broker_conf); }));
+    if config.queue.active {
+        thread::spawn(move || {
+            if let Err(e) = run_broker(broker_conf) {
+                error!("MQTT broker stopped: {}", e);
             }
-        }
-
-        if self.player_thread.is_none() {
-            let topic = config.queue.topic.to_string();
-            let ip = config.queue.ip.to_string();
-            let port = config.queue.port;
-            let sndpth = config.general.sound_file_path.clone();
-
-            self.player_thread = Some(thread::spawn(move || {
-                AudioPlayer {
-                    db_url: db_uri,
-                    sound_dir: sndpth,
-                    queue_topic: topic,
-                    queue_ip: ip,
-                    queue_port: port,
-                    ..AudioPlayer::default()
-                }
-                    .poll_queue();
-            }));
-        }
-        self
+        });
     }
 
-    fn wait(&mut self) {
-        if let Some(pthread) = self.api_thread.take() {
-            pthread.join().unwrap();
-        } else {
-            println!("No player thread to wait for");
-        }
-    }
-}
+    let limits = config.player();
+    let player = AudioPlayer {
+        db_url: config.general.db_uri.clone(),
+        sound_dir: config.general.sound_file_path.clone(),
+        queue_topic: config.queue.topic.clone(),
+        queue_ip: config.queue.ip.to_string(),
+        queue_port: config.queue.port,
+        queue_credentials: config.queue.credentials(),
+        control: control.clone(),
+        max_concurrent: limits.max_concurrent,
+        max_per_second: limits.max_per_second,
+        ..AudioPlayer::default()
+    };
+    thread::spawn(move || player.poll_queue());
 
-pub fn run(db_uri: String, broker_conf: String, config: &Config) {
-    let mut appstate = AppState { api_thread: None, broker_thread: None, player_thread: None };
-    appstate.start(db_uri, broker_conf, config);
-    appstate.wait();
+    // broker and player threads end with the process
+    if let Err(e) = run_api(config, control) {
+        error!("API stopped: {}", e);
+    }
 }

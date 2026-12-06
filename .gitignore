@@ -1,3 +1,4 @@
 /_sounds/
 /soundshouter.db
 */__pycache__
+/dist/

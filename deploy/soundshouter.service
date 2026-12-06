@@ -1,0 +1,27 @@
+# systemd user unit for the soundshouter server.
+#
+# Install (as the user that owns the sound device, no root needed):
+#   mkdir -p ~/.local/bin ~/.config/systemd/user
+#   cp soundshouter ~/.local/bin/
+#   cp soundshouter.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now soundshouter
+#   loginctl enable-linger "$USER"      # start at boot, without logging in
+#
+# Logs: journalctl --user -u soundshouter -f
+# The listen address and port are set in ~/.config/soundshouter/config.toml ([api]).
+
+[Unit]
+Description=soundshouter - play sounds whenever needed
+After=network-online.target sound.target pipewire.service pulseaudio.service
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/soundshouter serve
+# "Server beenden" in the admin view ends the process with exit code 0 and it stays
+# down; after a crash it is started again.
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

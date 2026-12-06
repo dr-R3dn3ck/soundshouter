@@ -5,23 +5,49 @@ edition = "2021"
 
 [dependencies]
 rocket = { version = "0.5.1", features = ["json"]}
-rocket_sync_db_pools = { version = "0.1.0", features = ["diesel_sqlite_pool"] }
-rumqttd = "0.20.0"
-rumqttc = "0.25.1"
+rocket_sync_db_pools = { version = "0.2.0", features = ["diesel_sqlite_pool"] }
+# TLS is not used (plain MQTT on the configured address); the default rustls features
+# pull in aws-lc-sys/ring, which cost ~15 s clean build time and ~6.5 MB binary size.
+rumqttd = { version = "0.20.0", default-features = false }
+rumqttc = { version = "0.25.1", default-features = false }
 config = "0.15.19"
-rodio = "0.20.1"
+rodio = "0.23.0"
 tokio = "1.49.0"
 diesel = { version = "2.3.5", features = ["sqlite", "r2d2", "returning_clauses_for_sqlite_3_35"] }
 dotenvy = "0.15.7"
 log = "0.4.29"
 serde = "1.0.228"
-utoipa = { version = "5.4.0" } #, features = ["rocket_extras"]} #, features = ["actix_extras"] }
-utoipa-swagger-ui = { version = "9.0.2", features = ["rocket"] }
+utoipa = { version = "6.0.0" } #, features = ["rocket_extras"]} #, features = ["actix_extras"] }
+utoipa-swagger-ui = { version = "10.0.2", features = ["rocket"] }
 directories = "6.0.0"
 clap = "4.5.54"
-toml = "0.9.8"
+toml = "1.2.3"
 diesel_migrations = "2.3.1"
 # wird von der api verwendet
 serde_json = "1.0.148"
 log4rs = "1.4.0"
 rust-embed = "8.9.0"
+rand = "0.9"
+rocket_ws = "0.1.1"
+# only for the `bundled-sqlite` feature; the version must match diesel's
+libsqlite3-sys = { version = "0.40", optional = true, features = ["bundled"] }
+
+[features]
+# Compiles SQLite into the binary instead of linking the system library, so release
+# binaries do not depend on the SQLite version of the distribution (used by the CI).
+bundled-sqlite = ["dep:libsqlite3-sys"]
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio-tungstenite = "0.21"
+
+[profile.release]
+# drop debug info but keep symbol names (readable panic backtraces, perf)
+strip = "debuginfo"
+
+# smaller binary for distribution/packages: cargo build --profile dist
+# (output in target/dist/); slower to build than --release
+[profile.dist]
+inherits = "release"
+lto = "thin"
+opt-level = "s"

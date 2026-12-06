@@ -1,0 +1,2 @@
+ALTER TABLE sound DROP COLUMN original;
+ALTER TABLE sound DROP COLUMN hidden;
